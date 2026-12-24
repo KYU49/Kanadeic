@@ -1,0 +1,528 @@
+音量	Volume	音量
+長さ	Length	长度
+秒	s	秒
+低音	Bass	低音
+高音	Treble	高音
+速さ	Speed	速度
+倍	x	倍
+音の高さ	Pitch	音高
+半音	st	半音
+ひとことメモ	Notes	备注
+曲が空になるので、やめました	Cancelled: the song would become empty	已取消：歌曲会变为空
+先に、波形の上をドラッグして範囲を選んでください	Drag on the waveform to select a range first	请先在波形上拖动选择范围
+保存しました	Saved	已保存
+保存できません: {}	Could not save: {}	无法保存：{}
+作ったときの音に戻しました	Restored the original sound	已恢复到生成时的声音
+切り出し	Clip	片段
+新しい曲にしました({} 曲)	Saved as {} new song(s)	已另存为 {} 首新歌
+分けたい位置をクリックしてから押してください	Click where you want to split first	请先点击要分割的位置
+{} (作り直し)	{} (redone)	{}（重做）
+一部を作り直す	Redo a part	重做一部分
+元の曲が変わっていたので、結果を新しい曲として保存しました	The song had changed, so the result was saved as a new song	原曲已改变，结果已保存为新歌
+曲に反映しました。元に戻すこともできます	Applied to the song. You can undo it	已应用到歌曲，可以撤销
+元に戻す (Ctrl+Z)	Undo (Ctrl+Z)	撤销 (Ctrl+Z)
+やり直す (Ctrl+Y)	Redo (Ctrl+Y)	重做 (Ctrl+Y)
+選んだ範囲を繰り返す (L)	Loop the selection (L)	循环播放选区 (L)
+切り取る (Ctrl+X)	Cut (Ctrl+X)	剪切 (Ctrl+X)
+コピー (Ctrl+C)	Copy (Ctrl+C)	复制 (Ctrl+C)
+貼り付ける (Ctrl+V)	Paste (Ctrl+V)	粘贴 (Ctrl+V)
+範囲を削って詰める (Delete)	Delete the selection (Delete)	删除选区 (Delete)
+選んだ範囲だけ残す	Keep only the selection	只保留选区
+範囲を無音にする	Silence the selection	将选区静音
+範囲を逆再生にする	Reverse the selection	反转选区
+フェード	Fade	淡入淡出
+音質	Tone	音色
+速さと高さ	Speed & pitch	速度与音高
+無音を足す	Add silence	插入静音
+今の位置で 2 曲に分ける	Split into two songs here	在当前位置分成两首
+選んだ範囲を新しい曲にする	Save the selection as a new song	将选区另存为新歌
+縮める	Zoom out	缩小
+広げる	Zoom in	放大
+範囲に合わせる	Fit selection	适合选区
+全体を見る	Show all	显示全部
+最大まで上げる	Normalize	提升到最大
+直線	Linear	直线
+なめらか	Smooth	平滑
+急に	Sharp	陡峭
+だんだん大きく	Fade in	淡入
+だんだん小さく	Fade out	淡出
+今の位置に入れます	Inserted at the current position	插入到当前位置
+曲全体に掛ける	Apply to the whole song	应用到整首歌
+掛ける	Apply	应用
+この範囲を作り直す	Redo this range	重做此范围
+雰囲気を変える	Change the mood	改变氛围
+パートを抜き出す	Extract a part	提取声部
+続きを作る	Extend	续写
+伴奏や歌を付ける	Add backing or vocals	添加伴奏或人声
+伴奏・歌を付ける	Add backing or vocals	添加伴奏或人声
+カバーを作る	Make a cover	制作翻唱
+歌詞	Lyrics	歌词
+歌なしの曲です	Instrumental	纯音乐
+歌詞の位置を調べる	Find lyric timing	分析歌词位置
+{} 点(説明 {} / 歌詞 {} / 構成 {})	{} pts (caption {} / lyrics {} / structure {})	{} 分（描述 {} / 歌词 {} / 结构 {}）
+この曲について	About this song	关于这首歌
+雰囲気	Mood	氛围
+送った説明	Sent prompt	发送的描述
+入れない	Avoid	排除
+BPM・キー	BPM / key	BPM / 调
+作った日	Created	创建日期
+作り方	Made by	制作方式
+点数	Score	评分
+モデル	Model	模型
+かかった	Took	用时
+{} 秒	{} s	{} 秒
+一覧へ戻る (Esc)	Back to the list (Esc)	返回列表 (Esc)
+計算中…	Working…	处理中…
+参考にする音に加える	Use as a reference	添加为参考音频
+作り方を左の欄に戻す	Load its settings into the panel	将设置恢复到左栏
+作ったときに戻す	Restore original	恢复原始版本
+書き出す	Export	导出
+書き出す…	Export…	导出…
+保存済み	Saved	已保存
+保存	Save	保存
+書き出しました: {}	Exported: {}	已导出：{}
+イントロ	Intro	前奏
+メロ	Verse	主歌
+サビ前	Pre-chorus	导歌
+サビ	Chorus	副歌
+ブリッジ	Bridge	桥段
+間奏	Instrumental	间奏
+アウトロ	Outro	尾奏
+「{}」を読み込んでいます…	Loading "{}"…	正在加载“{}”…
+選んだ範囲だけを書き出します	Exports only the selection	仅导出选区
+曲全体を書き出します	Exports the whole song	导出整首歌
+書き出し先のフォルダ	Export folder	导出文件夹
+{} 曲を書き出しました	Exported {} song(s)	已导出 {} 首
+曲名・説明・歌詞を探す	Search title, prompt, lyrics	搜索歌名、描述、歌词
+音を取り込む	Import audio	导入音频
+{} 曲を選択中	{} selected	已选择 {} 首
+お気に入り	Favorite	收藏
+まとめて書き出す	Export all	批量导出
+ごみ箱へ	Move to trash	移到回收站
+選択をやめる	Clear selection	取消选择
+お気に入りだけ	Favorites	仅收藏
+新しい順	Newest	最新
+名前	Name	名称
+{} 曲	{} songs	{} 首
+・{}/{} 曲	 · song {}/{}	・第 {}/{} 首
+順番待ち	Waiting	排队中
+中止	Cancel	取消
+{} 点	{} pts	{} 分
+名前を変える	Rename	重命名
+ごみ箱へ移す	Move to trash	移到回收站
+ほかの操作	More	更多
+歌詞の位置と点数を調べる	Find lyric timing and score	分析歌词位置并评分
+音から説明や歌詞を下書きする	Draft caption and lyrics from the audio	从音频起草描述和歌词
+歌詞の位置を調べる: {}	Lyric timing: {}	歌词位置：{}
+音から下書き: {}	Transcribe: {}	转写：{}
+まだ曲がありません	No songs yet	还没有歌曲
+左の欄に作りたい曲を書いて「作る」を押すか、音のファイルをここへ落としてください。	Describe a song on the left and press Create, or drop audio files here.	在左侧描述想要的歌曲并点击“生成”，或将音频文件拖到这里。
+見つかりません	Nothing found	未找到
+探す言葉や、お気に入りの絞り込みを変えてみてください。	Try another search or turn off the favorites filter.	请尝试其他关键词或取消收藏筛选。
+自動	Auto	自动
+テンポ(BPM)	Tempo (BPM)	速度 (BPM)
+作る曲数	Songs	数量
+元の流れの強さ	Source strength	原曲强度
+変える強さ	Change amount	变化强度
+作り替えの強さ	Repaint strength	重绘强度
+足す長さ	Added length	增加长度
+つなぎ目の重なり	Overlap	重叠
+LoRA の効き	LoRA scale	LoRA 强度
+ステップ数	Steps	步数
+ガイダンス	Guidance	引导
+シフト	Shift	Shift
+CFG の始まり	CFG start	CFG 起点
+CFG の終わり	CFG end	CFG 终点
+速度の上限	Velocity limit	速度上限
+切	Off	关
+速度のならし	Velocity EMA	速度平滑
+DCW 低域	DCW low	DCW 低频
+DCW 高域	DCW high	DCW 高频
+潜在シフト	Latent shift	潜变量偏移
+潜在スケール	Latent scale	潜变量缩放
+別テイクの差	Retake variance	重录差异
+まとめる曲数	LM batch	LM 批量
+温度	Temperature	温度
+LM の CFG	LM CFG	LM CFG
+最大音量	Peak level	峰值音量
+フェードイン	Fade in	淡入
+フェードアウト	Fade out	淡出
+空なら自動で付けます	Automatic when empty	留空则自动命名
+例: 雑音、叫び声、エレキギター	e.g. noise, screaming, electric guitar	例如：噪音、尖叫、电吉他
+空なら毎回変わります。例: 12, 34	Random when empty, e.g. 12, 34	留空则随机，例如 12, 34
+例: 0.97,0.76,0.5,0.28,0	e.g. 0.97,0.76,0.5,0.28,0	例如 0.97,0.76,0.5,0.28,0
+空なら自動	Automatic when empty	留空则自动
+空なら曲の seed と同じ	Same as the song seed when empty	留空则与歌曲 seed 相同
+音声コード(空なら LM が作ります)	Audio codes (made by the LM when empty)	音频代码（留空由 LM 生成）
+どんな曲にしたいか、自由に書いてください	Describe the song you want	自由描述想要的歌曲
+[Verse]\n1 行ずつ歌詞を書きます\n\n[Chorus]\n見出しで曲の構成を決められます	[Verse]\nOne lyric line per row\n\n[Chorus]\nHeadings set the structure	[Verse]\n每行一句歌词\n\n[Chorus]\n用标题决定结构
+ほどよく	Balanced	平衡
+元を残す	Conservative	保守
+思い切って	Aggressive	大胆
+Euler(標準)	Euler (standard)	Euler（标准）
+Heun(ていねい・2 倍かかる)	Heun (careful, 2x time)	Heun（精细，耗时 2 倍）
+低域	Low	低频
+高域	High	高频
+両方	Both	两者
+全体	Pixel	整体
+使わない	None	不使用
+曲の下書き	Drafting the song	起草歌曲
+説明を整える	Polishing the prompt	润色描述
+歌詞を整える	Arrange the lyrics	整理歌词
+音を選ぶ	Choose audio	选择音频
+設定を保存しました	Settings saved	设置已保存
+設定として読めないファイルです	This file is not a settings file	无法作为设置读取该文件
+元の曲	Source song	原曲
+ファイルから選ぶ	Choose a file	从文件选择
+範囲: {} 〜 {}	Range: {} – {}	范围：{} – {}
+範囲を選ばなければ、曲全体を変えます	Without a selection, the whole song changes	未选择范围则改变整首歌
+曲を開いて、波形の上をドラッグして範囲を選んでください	Open the song and drag on the waveform to select a range	请打开歌曲并在波形上拖动选择范围
+先に曲を選んでください	Choose a song first	请先选择歌曲
+変えたあとの雰囲気を書きます	Describe the new mood	描述改变后的氛围
+空なら、元の曲の説明をそのまま使います	Uses the source prompt when empty	留空则沿用原曲描述
+例を入れる	Insert an example	插入示例
+説明をくわしく書き直す	Rewrite in more detail	详细改写描述
+入れたくないもの	Things to avoid	不想要的内容
+歌声	Vocals	人声
+伴奏なし(歌声だけにする)	No backing (vocals only)	无伴奏（仅人声）
+続きの歌詞	Lyrics for the new part	续写部分的歌词
+この範囲の歌詞	Lyrics for this range	此范围的歌词
+説明から歌詞や BPM を下書きする	Draft lyrics and BPM from the prompt	根据描述起草歌词和 BPM
+歌詞を消す	Clear lyrics	清空歌词
+歌詞もおまかせで書いてもらう	Write the lyrics for me	自动写歌词
+歌う言語	Language	演唱语言
+付けるパート(いくつでも)	Parts to add (any number)	要添加的声部（可多选）
+パート	Part	声部
+参考にする音(声や音色をまねる)	Reference audio (voice and timbre)	参考音频（模仿声音和音色）
+ファイルから選ぶ(いくつでも)	Choose files (any number)	从文件选择（可多选）
+外す	Remove	移除
+作り替え方	Method	方式
+テンポ・キー・拍子	Tempo, key, meter	速度、调、拍号
+キー	Key	调
+拍子	Meter	拍号
+LoRA(学習した個性)	LoRA (trained style)	LoRA（训练的风格）
+仕上げ	Finishing	后期处理
+音量をそろえる	Normalize volume	统一音量
+音の作り方(DiT)	Sound generation (DiT)	声音生成 (DiT)
+解き方	Solver	求解器
+時刻の指定	Timesteps	时间步
+ADG を使う(base / sft)	Use ADG (base / sft)	使用 ADG (base / sft)
+DCW 補正	DCW correction	DCW 校正
+ウェーブレット	Wavelet	小波
+別テイクの seed	Retake seed	重录 seed
+曲の設計図の作り方(LM)	Song planning (LM)	歌曲规划 (LM)
+設計図を考える(LM を使う)	Plan with the LM	使用 LM 规划
+曲ごとに別の設計図にする	Separate plan for each song	每首歌单独规划
+BPM などを LM に決めてもらう	Let the LM choose BPM etc.	由 LM 决定 BPM 等
+説明を LM に膨らませてもらう	Let the LM rewrite the prompt	由 LM 扩写描述
+言語を LM に決めてもらう	Let the LM choose the language	由 LM 决定语言
+LM の seed	LM seed	LM seed
+音声コード	Audio codes	音频代码
+{}{}・{} ステップ	{}{} · {} steps	{}{}・{} 步
+準備中…	Preparing…	准备中…
+この曲を直す	Edit this song	修改这首歌
+作る	Create	生成
+結果をこの曲に反映する(戻せます)	Apply the result to this song (undoable)	将结果应用到此歌曲（可撤销）
+止めるまで作り続ける	Keep creating until stopped	持续生成直到停止
+新しく作る	New	新建
+元の曲から	From a song	基于歌曲
+パートごと	Parts	声部
+後ろに足す	Add after	向后续写
+前に足す	Add before	向前续写
+元の流れをよく保つ(sft / base を使う・遅い)	Stay close to the source (sft / base, slower)	更好保留原曲（使用 sft / base，较慢）
+曲名	Title	歌名
+設定を保存	Save settings	保存设置
+読み込む	Load	读取
+最初に戻す	Reset	重置
+GPU に合わせて自動	Automatic for the GPU	根据 GPU 自动
+{} GB 以上向け	For {} GB or more	适合 {} GB 以上
+CPU(とても遅い)	CPU (very slow)	CPU（非常慢）
+辛口	Strict	严格
+ふつう	Normal	普通
+甘め	Lenient	宽松
+言語は、次に開いたときにすべて切り替わります	Some text switches after a restart	部分文字将在下次启动时切换
+この中から探す	Search in this folder	在此文件夹中查找
+「{}」を使えるようにしました	"{}" is ready to use	“{}”已可使用
+変える	Change	更改
+{}(メモリ {} GB)に合わせて選んでいます	Chosen for {} ({} GB)	已根据 {}（{} GB 显存）选择
+GPU が見つかりません。CPU ではとても時間がかかります	No GPU found. Generating on the CPU is very slow	未找到 GPU，使用 CPU 会非常慢
+必須	Required	必需
+任意	Optional	可选
+あり	Ready	已有
+取得	Get	下载
+GPU の大きさ	GPU size	GPU 大小
+モデルの場所	Model folder	模型位置
+持っているモデルを探す	Find models I have	查找已有模型
+読み直す	Rescan	重新扫描
+この中には見つかりませんでした	None found here	此处未找到
+必要なモデルをまとめて取得	Download all required models	下载所有必需模型
+合計 {} です。途中で止めても、続きから取得できます。	{} in total. You can stop and resume.	共 {}，可随时中断并续传。
+取得中	Downloading	下载中
+止める	Stop	停止
+ほかの大きさも見る	Show other sizes	显示其他大小
+品質ごとに使うモデル	Model for each quality	各品质使用的模型
+速い・標準	Fast / standard	快速・标准
+高品質	High	高品质
+設計図(LM)	Planning (LM)	规划 (LM)
+音声の復元(VAE)	Decoder (VAE)	音频解码 (VAE)
+生成エンジン	Engine	生成引擎
+エンジンの場所	Engine folder	引擎位置
+計算する装置	Device	计算设备
+モデルを読み込んだままにする(速いがメモリを多く使う)	Keep models loaded (faster, more memory)	保持模型加载（更快但占用更多显存）
+復元の区切り	Decode chunk	解码分块
+小さいほどメモリを使いません	Smaller uses less memory	越小占用显存越少
+動いています	Running	运行中
+止まっています	Stopped	已停止
+エンジンを止めてメモリを空ける	Stop the engine and free memory	停止引擎并释放显存
+記録を見る	Show log	查看日志
+作るとき	When creating	生成时
+日本語の説明を英語に直してから渡す(頼みどおりになりやすい)	Translate prompts into English first (follows them better)	先将描述译成英文（更符合要求）
+歌詞の位置と曲の構成を調べる	Find lyric timing and structure	分析歌词位置和结构
+出来に点数を付ける	Score the result	为结果评分
+点数の付け方	Scoring	评分方式
+曲の保存場所	Song folder	歌曲保存位置
+置き場所	Folder	位置
+まだありません。「学習」で作るか、手持ちのものを追加できます。	None yet. Train one, or add your own.	暂无。可通过“训练”制作或添加已有的。
+フォルダを追加	Add folder	添加文件夹
+ファイルを追加	Add file	添加文件
+画面	Appearance	界面
+言語	Language	语言
+暗い画面にする	Dark mode	深色模式
+準備完了	ready	就绪
+待機中	idle	待机
+GPU なし	No GPU	无 GPU
+曲づくり	Create	创作
+学習	Train	训练
+設定	Settings	设置
+作業中: {}	Working: {}	进行中：{}
+設定を保存できません: {}	Could not save settings: {}	无法保存设置：{}
+生成エンジンが見つかりません。設定で場所を選んでください	Engine not found. Choose its folder in Settings	未找到生成引擎，请在设置中选择位置
+「{}」を取り込みました	Imported "{}"	已导入“{}”
+中止しました	Cancelled	已取消
+{} 曲をごみ箱へ移しました	Moved {} song(s) to the trash	已将 {} 首移到回收站
+繰り返す回数	Epochs	训练轮数
+学習率(×0.0001)	Rate (x0.0001)	学习率 (×0.0001)
+バッチ	Batch	批量
+勾配の蓄積	Accumulation	梯度累积
+ウォームアップ	Warmup	预热
+重みの減衰	Weight decay	权重衰减
+勾配の上限	Max grad norm	梯度上限
+途中保存の間隔	Save every	保存间隔
+CFG を外す割合	CFG dropout	CFG 丢弃率
+1 曲の上限	Max length	单曲上限
+LoKr の分け方	LoKr factor	LoKr 因子
+ジャンルを使う割合	Genre ratio	使用流派的比例
+説明の前	Before the caption	描述之前
+説明の後ろ	After the caption	描述之后
+説明の代わり	Instead of the caption	替换描述
+曲の入ったフォルダ	Folder with songs	歌曲文件夹
+{} 曲を加えました	Added {} song(s)	已添加 {} 首
+曲の説明を付ける	Labeling songs	为歌曲添加描述
+曲を作り終わってから始めてください	Start after the current songs are finished	请在歌曲生成完成后开始
+1. 教材にする曲	1. Training songs	1. 训练素材
+まねしたい雰囲気や声の曲を 5〜30 曲ほど用意します。自分に使う権利がある曲だけにしてください。	Prepare 5 to 30 songs with the style or voice you want. Use only songs you have the right to use.	准备 5～30 首想要模仿风格或声音的歌曲。请只使用您有权使用的歌曲。
+フォルダから加える	Add a folder	从文件夹添加
+お気に入りの曲を加える	Add favorites	添加收藏的歌曲
+空にする	Clear	清空
+まだ説明がありません	No caption yet	还没有描述
+説明を自動で付ける	Label automatically	自动添加描述
+すべて付け直す	Relabel all	全部重新标注
+{} 曲のうち {} 曲に、まだ説明がありません	Of {} songs, {} have no caption yet	{} 首中有 {} 首还没有描述
+説明	Caption	描述
+ジャンル	Genre	流派
+BPM / キー / 拍子	BPM / key / meter	BPM / 调 / 拍号
+歌なしの曲	Instrumental	纯音乐
+2. 学習のしかた	2. Training settings	2. 训练设置
+合言葉	Trigger word	触发词
+作るときの説明に入れると、効きが強くなる言葉です	Put this word in the prompt to strengthen the effect	在描述中加入此词可增强效果
+元にするモデル	Base model	基础模型
+種類	Type	类型
+くわしい設定	Advanced	详细设置
+最適化	Optimizer	优化器
+学習率の変え方	Scheduler	学习率调度
+合言葉の入れ方	Trigger position	触发词位置
+途中から続ける	Resume from	从断点继续
+メモリを節約する(少し遅い)	Save memory (slightly slower)	节省显存（稍慢）
+使わない部品をメインメモリへ移す	Offload unused parts to RAM	将未使用部分移到内存
+前回変換した教材を使い回す	Reuse the last preprocessed data	复用上次预处理的数据
+両方の行列を分ける	Decompose both	分解两个矩阵
+Tucker 分解	Tucker	Tucker 分解
+Scalar を使う	Use scalar	使用 Scalar
+3. 学習する	3. Train	3. 训练
+学習用の一式	Training toolkit	训练工具包
+学習には ACE-Step 公式の Python 一式(数 GB)が必要です。持っている場合は、上でその場所を選んでください。	Training needs the official ACE-Step Python toolkit (several GB). If you have it, choose its folder above.	训练需要 ACE-Step 官方 Python 工具包（数 GB）。如已有，请在上方选择其位置。
+一式を取得する	Download the toolkit	下载工具包
+このモデルの学習用データがまだありません。始めるときに自動で取得します(5〜20 GB)。	Training weights for this model are missing. They download when you start (5 to 20 GB).	此模型的训练权重尚未下载，开始时会自动下载（5～20 GB）。
+先に取得しておく	Download now	提前下载
+学習を始める	Start training	开始训练
+できました。左の欄の「LoRA」で「{}」を選べます。	Done. Choose "{}" under LoRA on the left panel.	完成。可在左栏的“LoRA”中选择“{}”。
+誤差の変化(下がるほどよく覚えています)	Loss (lower is better)	损失曲线（越低越好）
+新しい方の曲へ	Previous song	上一首
+次の曲へ	Next song	下一首
+終わったら次の曲を流す	Play the next song automatically	播完后自动播放下一首
+選んでください	Choose	请选择
+カバー	Cover	翻唱
+リミックス	Remix	混音
+パートを足す	Add a part	添加声部
+説明と歌詞から曲を作ります。	Creates a song from a prompt and lyrics.	根据描述和歌词生成歌曲。
+元の曲の流れを保ったまま、別の声や編成で作り直します。	Keeps the flow of the song with another voice or arrangement.	保留原曲走向，用其他声音或编曲重做。
+元の曲の音をもとに、新しい雰囲気へ大きく作り変えます。	Reworks the sound of the song into a new mood.	以原曲声音为基础，大幅改编成新的氛围。
+元の曲の前や後ろに、続きを作ってつなげます。	Adds a new part before or after the song.	在原曲前后续写并衔接。
+選んだ範囲だけを、指定した歌詞で作り直します。	Redoes only the selected range with your lyrics.	仅用指定歌词重做所选范围。
+選んだ範囲(選ばなければ全体)を、別の雰囲気に変えます。	Changes the mood of the selection, or of the whole song.	将所选范围（未选则整首）改为其他氛围。
+歌だけの音に伴奏を、伴奏だけの音に歌などを付けます。	Adds backing to vocals, or vocals to backing.	为人声添加伴奏，或为伴奏添加人声等。
+元の曲に合うパートを 1 つ作ります。	Creates one part that fits the song.	生成一个与原曲相配的声部。
+元の曲から、選んだパートの音だけを取り出します。	Takes only the chosen part out of the song.	从原曲中仅提取所选声部。
+おまかせ	Auto	自动
+女声	Female	女声
+男声	Male	男声
+男女	Duet	男女
+合唱	Choir	合唱
+歌なし	None	纯音乐
+速い	Fast	快速
+標準	Standard	标准
+先に、どんな曲にするかを書いてください	Describe the song first	请先描述想要的歌曲
+元にする曲を選んでください	Choose a source song	请选择原曲
+歌詞をおまかせにするには「設計図を考える(LM)」をオンにしてください	Turn on "Plan with the LM" for automatic lyrics	要自动写歌词，请开启“使用 LM 规划”
+どんな曲にするか、説明か歌詞を書いてください	Write a prompt or lyrics	请填写描述或歌词
+どんな雰囲気に変えるか、説明を書いてください	Describe the new mood	请描述要改成的氛围
+パートを選んでください	Choose a part	请选择声部
+作り直す範囲を選んでください(波形の上をドラッグ)	Select the range to redo (drag on the waveform)	请选择要重做的范围（在波形上拖动）
+朝の通学路が似合う、明るくさわやかな J-POP。アコースティックギターとピアノ、軽いドラム	Bright, fresh J-pop for a morning walk to school. Acoustic guitar, piano and light drums	适合清晨上学路的明快 J-POP，木吉他、钢琴和轻快的鼓
+雨の夜の喫茶店で流れる、落ち着いた Lo-fi ヒップホップ。エレピと柔らかいドラム	Calm lo-fi hip hop for a cafe on a rainy night. Electric piano and soft drums	雨夜咖啡馆里的舒缓 Lo-fi 嘻哈，电钢琴与柔和的鼓
+ライブの最後を飾る、熱い日本語ロック。歪んだギターと力強いドラム、みんなで歌えるサビ	Passionate Japanese rock to close a live show. Distorted guitars, powerful drums, a chorus everyone can sing	为演出压轴的热血摇滚，失真吉他、有力的鼓和可以合唱的副歌
+80年代の夜の高速道路、きらびやかなシティポップ。スラップベースとブラス、シンセ	Glittering 80s city pop for a night drive. Slap bass, brass and synths	80 年代夜间公路上的华丽 City Pop，拍弦贝斯、铜管与合成器
+静かな雪景色を思わせるピアノとストリングスのバラード。サビで大きく広がる	A piano and strings ballad like a quiet snowy landscape, opening up wide in the chorus	如静谧雪景般的钢琴与弦乐抒情曲，副歌豁然开阔
+レトロゲームの冒険に出る場面。元気なチップチューン、速いテンポ	Setting out on an adventure in a retro game. Lively, fast chiptune	复古游戏中踏上冒险的场景，活泼快速的芯片音乐
+和太鼓と三味線、尺八を重ねた勇ましい和風ロック	Heroic Japanese-style rock with taiko drums, shamisen and shakuhachi	融合和太鼓、三味线与尺八的雄壮和风摇滚
+夏祭りの帰り道、少し切ない歌もの。浴衣、花火、ゆったりしたテンポ	A bittersweet song about walking home from a summer festival. Yukata, fireworks, relaxed tempo	夏日祭典归途中略带伤感的歌曲，浴衣、烟花、舒缓的节奏
+森の中で目を覚ますような、アンビエント。鳥の声と温かいパッド	Ambient music like waking up in a forest. Birdsong and warm pads	如在森林中醒来的氛围音乐，鸟鸣与温暖的铺底
+小さなバーのジャズトリオ。ウォーキングベースとブラシのドラム、気だるい歌	A jazz trio in a small bar. Walking bass, brushed drums, a languid vocal	小酒吧里的爵士三重奏，行走贝斯、鼓刷与慵懒的歌声
+子どもと一緒に歌える、楽しいワルツの童謡。アコーディオンと木琴	A fun waltz to sing with children. Accordion and xylophone	可以和孩子一起唱的欢快圆舞曲童谣，手风琴与木琴
+深夜のクラブで鳴る、重い低音のテクノ。だんだん盛り上がる	Heavy bass techno for a late-night club, gradually building up	深夜俱乐部的重低音 Techno，逐渐高涨
+ロック	Rock	摇滚
+バラード	Ballad	抒情
+シティポップ	City pop	City Pop
+アニソン	Anime	动漫歌曲
+ヒップホップ	Hip hop	嘻哈
+ジャズ	Jazz	爵士
+ボサノバ	Bossa nova	波萨诺瓦
+フォーク	Folk	民谣
+メタル	Metal	金属
+アンビエント	Ambient	氛围
+オーケストラ	Orchestral	管弦乐
+和風	Japanese	和风
+チップチューン	Chiptune	芯片音乐
+テクノ	Techno	Techno
+明るい	Bright	明快
+切ない	Bittersweet	伤感
+静か	Quiet	安静
+激しい	Intense	激烈
+壮大	Epic	宏大
+かわいい	Cute	可爱
+暗い	Dark	阴暗
+懐かしい	Nostalgic	怀旧
+おしゃれ	Stylish	时髦
+幻想的	Dreamy	梦幻
+楽器	Instruments	乐器
+ピアノ	Piano	钢琴
+アコギ	Acoustic guitar	木吉他
+エレキ	Electric guitar	电吉他
+ベース	Bass	贝斯
+ドラム	Drums	鼓
+ストリングス	Strings	弦乐
+シンセ	Synth	合成器
+サックス	Saxophone	萨克斯
+ブラス	Brass	铜管
+三味線	Shamisen	三味线
+尺八	Shakuhachi	尺八
+和太鼓	Taiko	和太鼓
+ボーカル	Vocals	人声
+コーラス	Backing vocals	和声
+ギター	Guitar	吉他
+鍵盤	Keyboard	键盘
+打楽器	Percussion	打击乐
+弦楽器	Strings	弦乐器
+効果音	FX	音效
+金管	Brass	铜管
+木管	Woodwinds	木管
+日本語	Japanese	日语
+英語	English	英语
+中国語	Chinese	中文
+広東語	Cantonese	粤语
+韓国語	Korean	韩语
+スペイン語	Spanish	西班牙语
+フランス語	French	法语
+ドイツ語	German	德语
+イタリア語	Italian	意大利语
+ポルトガル語	Portuguese	葡萄牙语
+ロシア語	Russian	俄语
+アラビア語	Arabic	阿拉伯语
+アゼルバイジャン語	Azerbaijani	阿塞拜疆语
+ブルガリア語	Bulgarian	保加利亚语
+ベンガル語	Bengali	孟加拉语
+カタルーニャ語	Catalan	加泰罗尼亚语
+チェコ語	Czech	捷克语
+デンマーク語	Danish	丹麦语
+ギリシャ語	Greek	希腊语
+ペルシャ語	Persian	波斯语
+フィンランド語	Finnish	芬兰语
+ヘブライ語	Hebrew	希伯来语
+ヒンディー語	Hindi	印地语
+クロアチア語	Croatian	克罗地亚语
+ハイチ語	Haitian Creole	海地克里奥尔语
+ハンガリー語	Hungarian	匈牙利语
+インドネシア語	Indonesian	印尼语
+アイスランド語	Icelandic	冰岛语
+ラテン語	Latin	拉丁语
+リトアニア語	Lithuanian	立陶宛语
+マレー語	Malay	马来语
+ネパール語	Nepali	尼泊尔语
+オランダ語	Dutch	荷兰语
+ノルウェー語	Norwegian	挪威语
+パンジャブ語	Punjabi	旁遮普语
+ポーランド語	Polish	波兰语
+ルーマニア語	Romanian	罗马尼亚语
+サンスクリット語	Sanskrit	梵语
+スロバキア語	Slovak	斯洛伐克语
+セルビア語	Serbian	塞尔维亚语
+スウェーデン語	Swedish	瑞典语
+スワヒリ語	Swahili	斯瓦希里语
+タミル語	Tamil	泰米尔语
+テルグ語	Telugu	泰卢固语
+タイ語	Thai	泰语
+タガログ語	Tagalog	他加禄语
+トルコ語	Turkish	土耳其语
+ウクライナ語	Ukrainian	乌克兰语
+ウルドゥー語	Urdu	乌尔都语
+ベトナム語	Vietnamese	越南语
+エンジンを起動中	Starting the engine	正在启动引擎
+GPU のメモリが足りません。曲を短くする、同時に作る数を減らす、他の GPU 利用アプリを閉じる、小さいモデルにする、のどれかを試してください。	Not enough GPU memory. Try a shorter song, fewer songs at once, closing other GPU apps, or a smaller model.	显存不足。请尝试缩短歌曲、减少同时生成数量、关闭其他占用 GPU 的程序或使用更小的模型。
+曲の設計図を考え中	Planning the song	正在规划歌曲
+出来栄えを採点中	Scoring	正在评分
+音を準備中	Preparing audio	正在准备音频
+音を聴き取り中	Listening	正在聆听
+歌詞の位置を調べ中	Finding lyric timing	正在分析歌词位置
+うまく取り出せませんでした。別の seed や、別のモデルを試してください	Could not extract it well. Try another seed or model	提取失败，请尝试其他 seed 或模型
+歌詞がないので調べられません	No lyrics to analyze	没有歌词，无法分析
+取り込み	Imported	导入
+説明を英語に直し中	Translating the prompt	正在翻译描述
+説明を英語に直せませんでした。書き方を変えるか、英語で書いてみてください	Could not translate the prompt. Rephrase it or write in English	无法翻译描述，请换种写法或用英文书写
+歌詞を書き中	Writing lyrics	正在写歌词
+歌詞を整え中	Arranging lyrics	正在整理歌词
+説明をくわしく書き直し中	Rewriting the prompt	正在改写描述
+歌詞をうまく書けませんでした。もう一度試してください	Could not write good lyrics. Try again	歌词写得不理想，请重试
+歌詞が変わってしまうため、整えるのをやめました	Stopped, because the words would change	因会改变歌词内容，已停止整理
+準備中	Preparing	准备中
+完了	Done	完成
+止まりました	Stopped	已停止
+公式の一式を取得	Downloading the toolkit	正在下载官方工具包
+Python 環境の用意	Setting up Python	正在准备 Python 环境
+学習用の基本モデルを取得	Downloading base weights	正在下载基础权重
+学習用モデルを取得	Downloading training weights	正在下载训练权重
+学習の準備ができていません	The training toolkit is not ready	训练环境尚未就绪
+学習に使う曲がありません	No songs to train on	没有可用于训练的歌曲
+曲を学習用に変換	Preprocessing songs	正在预处理歌曲
+学習中	Training	训练中
+無題	Untitled	无题
+FLAC(劣化なし)	FLAC (lossless)	FLAC（无损）

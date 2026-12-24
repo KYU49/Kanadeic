@@ -1,4 +1,4 @@
-//! 画面の言葉。日本語をそのまま鍵にし、英語・中国語は assets/lang の対訳から引く。
+//! 画面の言葉。日本語をそのまま鍵にし、英語・中国語は assets/lang/words.txt の対訳から引く。
 
 use gpui::SharedString;
 use std::collections::HashMap;
@@ -15,17 +15,23 @@ pub fn set(code: &str) {
 
 /// 対訳を引く。無ければ日本語のまま出す。
 pub fn tr(text: &str) -> SharedString {
-    static D: OnceLock<[HashMap<&'static str, &'static str>; 2]> = OnceLock::new();
+    static D: OnceLock<HashMap<&'static str, [&'static str; 2]>> = OnceLock::new();
     let n = NOW.load(Ordering::Relaxed);
     if n == 0 {
         return text.to_string().into();
     }
-    let d = D.get_or_init(|| [include_str!("../assets/lang/en.txt"), include_str!("../assets/lang/zh.txt")].map(parse));
-    d[n - 1].get(text).map_or_else(|| text.to_string().into(), |s| (*s).into())
-}
-
-fn parse(file: &'static str) -> HashMap<&'static str, &'static str> {
-    file.lines().filter_map(|l| l.split_once('\t')).collect()
+    // 1 行に「日本語・英語・中国語」をタブで並べ、改行は \\n で書く
+    let d = D.get_or_init(|| {
+        include_str!("../assets/lang/words.txt")
+            .lines()
+            .filter_map(|l| {
+                let mut p = l.split('\t');
+                Some((p.next()?, [p.next()?, p.next()?]))
+            })
+            .collect()
+    });
+    let key = text.replace('\n', "\\n");
+    d.get(key.as_str()).map_or_else(|| text.to_string().into(), |w| w[n - 1].replace("\\n", "\n").into())
 }
 
 /// 「{}」に値を入れる。

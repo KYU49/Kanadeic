@@ -105,6 +105,7 @@ pub struct Studio {
     pub downloads: Arc<Mutex<Vec<Download>>>,
     dl_cancel: Arc<AtomicBool>,
     dl_seen: (usize, u64),
+    was_busy: bool,
     cancel: Arc<AtomicBool>,
     tx: Sender<(Work, EngineConfig, Library)>,
     back: Sender<Msg>,
@@ -151,6 +152,7 @@ impl Studio {
             downloads: Default::default(),
             dl_cancel: Default::default(),
             dl_seen: (0, 0),
+            was_busy: false,
             cancel,
             tx,
             back,
@@ -281,7 +283,10 @@ impl Studio {
             self.progress = p;
             dirty = true;
         }
-        dirty |= self.jobs.iter().any(|j| j.running) || self.trainer.status().running;
+        // 終わった瞬間も描き直すよう、直前の状態と比べる
+        let busy = self.jobs.iter().any(|j| j.running) || self.trainer.status().running;
+        dirty |= busy || self.was_busy;
+        self.was_busy = busy;
         if self.toast.as_ref().is_some_and(|t| t.until < Instant::now()) {
             self.toast = None;
             dirty = true;

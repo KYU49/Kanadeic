@@ -468,7 +468,7 @@ impl TrainView {
                 .ok();
             }))))
             .children(nums(&["epochs", "lr", "rank", "save"]))
-            .child(div().child(ui::chip("more", "くわしい設定", self.more).on_click(cx.listener(|this, _, _, cx| {
+            .child(div().flex().child(ui::chip("more", "くわしい設定", self.more).on_click(cx.listener(|this, _, _, cx| {
                 this.more = !this.more;
                 cx.notify();
             }))))
@@ -509,7 +509,7 @@ impl TrainView {
         section("3. 学習する")
             .child(row("学習用の一式").child(div().flex_1().min_w_0().truncate().text_size(px(12.5)).child(root.display().to_string())).child(ui::button("root", "変える", Kind::Outline).on_click(cx.listener(|s, _, _, cx| s.choose_root(cx)))))
             .when(!ready && !st.running, |d| {
-                d.child(ui::hint(tr("学習には ACE-Step 公式の Python 一式(数 GB)が必要です。持っている場合は、上でその場所を選んでください。"))).child(div().child(
+                d.child(ui::hint(tr("学習には ACE-Step 公式の Python 一式(数 GB)が必要です。持っている場合は、上でその場所を選んでください。"))).child(div().flex().child(
                     ui::button("setup", "一式を取得する", Kind::Outline).on_click(cx.listener(move |this, _, _, cx| {
                         let r = this.studio.read(cx).trainer.setup(r1.clone());
                         this.say(r, cx);
@@ -517,7 +517,7 @@ impl TrainView {
                 ))
             })
             .when(ready && !weights && !st.running, |d| {
-                d.child(ui::hint(tr("このモデルの学習用データがまだありません。始めるときに自動で取得します(5〜20 GB)。"))).child(div().child(
+                d.child(ui::hint(tr("このモデルの学習用データがまだありません。始めるときに自動で取得します(5〜20 GB)。"))).child(div().flex().child(
                     ui::button("weights", "先に取得しておく", Kind::Outline).on_click(cx.listener(move |this, _, _, cx| {
                         let v = this.s.params.variant.clone();
                         let r = this.studio.read(cx).trainer.download(r2.clone(), v);

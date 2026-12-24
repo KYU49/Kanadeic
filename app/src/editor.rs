@@ -1108,7 +1108,7 @@ impl Editor {
                     .flex_col()
                     .gap(px(8.))
                     .child(div().text_size(px(13.)).child(r.lyrics.clone()))
-                    .child(div().child(ui::button("find-lines", "歌詞の位置を調べる", Kind::Outline).on_click(cx.listener({
+                    .child(div().flex().child(ui::button("find-lines", "歌詞の位置を調べる", Kind::Outline).on_click(cx.listener({
                         let id = s.id.clone();
                         move |this, _, _, cx| this.studio.update(cx, |st, cx| st.inspect(&id, cx))
                     }))))

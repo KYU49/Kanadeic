@@ -212,7 +212,7 @@ impl SettingsView {
             Some(g) => trf("{}(メモリ {} GB)に合わせて選んでいます", &[&g.name, &format!("{:.0}", g.vram_gb())]),
             None => tr("GPU が見つかりません。CPU ではとても時間がかかります"),
         };
-        let mut names: Vec<(String, &str)> = need.iter().map(|n| (n.clone(), "必須")).chain(extra.iter().map(|n| (n.clone(), "あると広がる"))).collect();
+        let mut names: Vec<(String, &str)> = need.iter().map(|n| (n.clone(), "必須")).chain(extra.iter().map(|n| (n.clone(), "任意"))).collect();
         if self.all_models {
             for e in models::catalog() {
                 if !names.iter().any(|n| n.0 == e.name) {
@@ -265,7 +265,7 @@ impl SettingsView {
                 }))
             })
             .when(!missing.is_empty() && !busy, |d| {
-                d.child(div().child(ui::button("get-all", "必要なモデルをまとめて取得", Kind::Primary).on_click(cx.listener(move |this, _, _, cx| {
+                d.child(div().flex().child(ui::button("get-all", "必要なモデルをまとめて取得", Kind::Primary).on_click(cx.listener(move |this, _, _, cx| {
                     let m = missing.clone();
                     this.studio.update(cx, |s, cx| s.download(m, cx))
                 }))))
@@ -281,7 +281,7 @@ impl SettingsView {
                 )
             })
             .child(div().flex().flex_col().children(rows))
-            .child(div().child(ui::chip("all-models", "ほかの大きさも見る", self.all_models).on_click(cx.listener(|this, _, _, cx| {
+            .child(div().flex().child(ui::chip("all-models", "ほかの大きさも見る", self.all_models).on_click(cx.listener(|this, _, _, cx| {
                 this.all_models = !this.all_models;
                 cx.notify();
             }))))

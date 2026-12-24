@@ -227,6 +227,40 @@ fn python(root: &Path) -> PathBuf {
     if cfg!(windows) { root.join(".venv/Scripts/python.exe") } else { root.join(".venv/bin/python") }
 }
 
+/// 変換後のデータは音のファイル名で保存されるので、同じ名前があると上書きされてしまう。
+/// 重なる曲は、番号を付けた写しを作ってそちらを使う。
+fn unique_names(d: &mut Dataset, dir: &Path) -> Result<()> {
+    let stem = |p: &str| Path::new(p).file_stem().map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let names: Vec<String> = d.samples.iter().map(|s| stem(&s.audio_path)).collect();
+    for (i, s) in d.samples.iter_mut().enumerate() {
+        if names.iter().filter(|n| **n == names[i]).count() < 2 {
+            continue;
+        }
+        std::fs::create_dir_all(dir)?;
+        let src = PathBuf::from(&s.audio_path);
+        let ext = src.extension().map(|e| e.to_string_lossy().into_owned()).unwrap_or_else(|| "wav".into());
+        let dst = dir.join(format!("song-{:03}.{ext}", i + 1));
+        std::fs::copy(&src, &dst).with_context(|| format!("曲の音が見つかりません: {}", src.display()))?;
+        s.filename = dst.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        s.audio_path = dst.display().to_string();
+    }
+    Ok(())
+}
+
+/// 端末の色指定(ESC [ … 英字)を取り除く。
+fn plain(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut it = s.chars();
+    while let Some(c) = it.next() {
+        if c == '\u{1b}' {
+            it.by_ref().find(|c| c.is_ascii_alphabetic());
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
 /// 公式の一式が使える状態か。
 pub fn is_ready(root: &Path) -> bool {
     root.join("train.py").is_file() && python(root).is_file()
@@ -304,7 +338,7 @@ impl Trainer {
                 let text = String::from_utf8_lossy(&raw).to_string();
                 raw.clear();
                 // 進捗棒は \r で上書きされるので最後だけ見る
-                let line = text.trim_end().rsplit('\r').next().unwrap_or("").to_string();
+                let line = plain(text.trim_end().rsplit('\r').next().unwrap_or(""));
                 if line.trim().is_empty() {
                     continue;
                 }
@@ -403,6 +437,8 @@ impl Trainer {
             t.fetch(&root, &p.variant)?;
             let dir = work.join(&name);
             let (json, tensors, out) = (dir.join("dataset.json"), dir.join(format!("tensors-{}", p.variant)), dir.join("output"));
+            let mut data = data;
+            unique_names(&mut data, &dir.join("audio"))?;
             data.save(&json)?;
             let common = |c: &mut std::process::Command| {
                 c.arg("train.py").args(["--plain", "--yes", "fixed", "--checkpoint-dir"]).arg(root.join("checkpoints"));
@@ -419,6 +455,8 @@ impl Trainer {
                 let mut c = crate::quiet_command(python(&root));
                 common(&mut c);
                 c.arg("--preprocess").arg("--dataset-json").arg(&json).arg("--tensor-output").arg(&tensors);
+                // 変換だけのときも、この 2 つは必須になっている
+                c.arg("--dataset-dir").arg(&tensors).arg("--output-dir").arg(&out);
                 c.args(["--max-duration", &p.max_duration.to_string()]);
                 t.exec(c, "曲を学習用に変換")?;
             }
@@ -551,6 +589,25 @@ pub fn adapters(dir: &Path) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 同じ名前の曲は別名の写しにする() {
+        let t = std::env::temp_dir().join(format!("kanadeic-names-{}", std::process::id()));
+        let mut d = Dataset::default();
+        for (a, b) in [("a/audio.wav", "1"), ("b/audio.wav", "2"), ("c/other.wav", "3")] {
+            let p = t.join(a);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(&p, b).unwrap();
+            d.samples.push(Sample { audio_path: p.display().to_string(), ..Default::default() });
+        }
+        unique_names(&mut d, &t.join("out")).unwrap();
+        let read = |i: usize| std::fs::read_to_string(&d.samples[i].audio_path).unwrap();
+        assert_eq!((read(0), read(1), read(2)), ("1".into(), "2".into(), "3".into()));
+        assert_ne!(d.samples[0].audio_path, d.samples[1].audio_path);
+        assert!(d.samples[2].audio_path.contains("other.wav"));
+        assert_eq!(plain("\u{1b}[1mあ\u{1b}[0mい"), "あい");
+        let _ = std::fs::remove_dir_all(t);
+    }
 
     #[test]
     fn 学習ログを読める() {

@@ -70,7 +70,7 @@ impl Default for Settings {
             score_scale: 0.5,
             form: serde_json::Value::Null,
             train: serde_json::Value::Null,
-            trainer_dir: PathBuf::new(),
+            trainer_dir: config_dir().join("ACE-Step-1.5"),
         }
     }
 }
@@ -91,11 +91,17 @@ impl Settings {
     pub fn load() -> Self {
         let path = config_dir().join("settings.json");
         match std::fs::read(&path) {
-            Ok(b) => serde_json::from_slice(&b).unwrap_or_else(|_| {
-                // 壊れた設定は消さずに退避する
-                let _ = std::fs::rename(&path, path.with_extension("broken.json"));
-                Self::default()
-            }),
+            Ok(b) => {
+                let mut s: Self = serde_json::from_slice(&b).unwrap_or_else(|_| {
+                    // 壊れた設定は消さずに退避する
+                    let _ = std::fs::rename(&path, path.with_extension("broken.json"));
+                    Self::default()
+                });
+                if s.trainer_dir.as_os_str().is_empty() {
+                    s.trainer_dir = Self::default().trainer_dir;
+                }
+                s
+            }
             Err(_) => Self::default(),
         }
     }
