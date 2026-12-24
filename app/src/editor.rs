@@ -221,6 +221,17 @@ impl Editor {
         cx.notify();
     }
 
+    /// Esc。小窓、範囲の順に閉じ、どちらも無ければ一覧へ戻る。
+    pub fn escape(&mut self, cx: &mut Context<Self>) {
+        if self.menu.take().is_none() && self.tool.take().is_none() {
+            if self.sel.is_none() {
+                return self.close(cx);
+            }
+            self.select(None, cx);
+        }
+        cx.notify();
+    }
+
     pub fn close(&mut self, cx: &mut Context<Self>) {
         if self.dirty() {
             self.save(cx);

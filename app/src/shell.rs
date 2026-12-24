@@ -119,7 +119,7 @@ impl Shell {
             (false, "home") => ed.update(cx, |e, cx| e.seek_edge(false, cx)),
             (false, "end") => ed.update(cx, |e, cx| e.seek_edge(true, cx)),
             (false, "escape") => {
-                ed.update(cx, |e, cx| e.close(cx));
+                ed.update(cx, |e, cx| e.escape(cx));
                 cx.notify();
             }
             _ => return,

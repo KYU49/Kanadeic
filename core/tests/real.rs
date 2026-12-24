@@ -85,6 +85,19 @@ impl Bench {
     }
 }
 
+/// 120 Hz より下の音が占める割合。歌声だけならほとんど無い。
+fn low_share(p: &Pcm) -> f32 {
+    let k = 1.0 - (-2.0 * std::f32::consts::PI * 120.0 / 48000.0).exp();
+    let (mut a, mut b, mut low, mut all) = (0f32, 0f32, 0f32, 0f32);
+    for &[x, _] in p.iter() {
+        a += k * (x - a);
+        b += k * (a - b);
+        low += b * b;
+        all += x * x;
+    }
+    low / all.max(1e-9)
+}
+
 #[test]
 #[ignore]
 fn 生成と採点と聴き取り() {
@@ -163,8 +176,12 @@ fn 高品質モデルの機能() {
         ..b.req(&b.sft)
     };
     b.go("flowedit", Job { request: e, source: Some(src), seeds: vec![42], ..Default::default() });
+    let mix = b.go("acapella-mix", Job { request: b.req(&b.turbo), seeds: vec![43], ..Default::default() });
     let a = b.go("acapella", Job { request: b.req(&b.turbo), vocals_only: Some(b.base.clone()), seeds: vec![43], ..Default::default() });
     b.hear("acapella", &a[0].pcm);
+    let (m, v) = (low_share(&mix[0].pcm), low_share(&a[0].pcm));
+    println!("  低音の割合 {:.0}% → {:.0}%", m * 100.0, v * 100.0);
+    assert!(v < m * 0.3, "伴奏が残っている");
 }
 
 #[test]

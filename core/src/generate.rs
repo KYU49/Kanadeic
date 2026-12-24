@@ -248,7 +248,8 @@ fn finish(engine: &Engine, job: &Job, r: &Request, m: Rendered, cancel: &AtomicB
             track: "vocals".into(),
             synth_model: base.clone(),
             vae: r.vae.clone(),
-            seed: r.seed,
+            // 作ったときと同じ種にすると、同じノイズから元の曲へ戻ってしまい、何も抜けない
+            seed: r.seed.wrapping_add(1),
             ..Default::default()
         };
         let v = synth_sound(engine, &[ask], Source::Latent(&latent), Source::None, cancel)?.remove(0);

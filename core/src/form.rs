@@ -803,7 +803,12 @@ impl Form {
             r.lm_model = self.lm(m).unwrap_or_default();
         }
         // 抜き出しは選んだパートを 1 つずつ別の曲にする
-        let seeds = seeds(&self.seeds, n);
+        let mut seeds = seeds(&self.seeds, n);
+        // 元の曲を作ったときと同じ種だと、同じノイズから元の曲へ戻るだけになる(抜き出しでは何も抜けない)
+        if let Some(s) = src {
+            let step = seeds.len() as i64;
+            seeds.iter_mut().filter(|x| **x == s.request.seed).for_each(|x| *x += step);
+        }
         let job = Job {
             title: self.title.clone(),
             origin: self.task.label().into(),
@@ -1090,6 +1095,10 @@ mod tests {
         let r = f.plan(&m, Some(&src), vec![], &s).unwrap().job.request;
         assert_eq!((r.track.as_str(), r.task_type.as_str(), r.guidance_scale), ("drums | bass", "complete", 7.0));
         assert!(r.synth_model.contains("base"));
+        // 元の曲と同じ種は使わない
+        let same = SourceSong { request: Request { seed: 7, ..src.request.clone() }, ..song() };
+        let j = Form { task: Task::Extract, seeds: "7".into(), ..Default::default() }.plan(&m, Some(&same), vec![], &s).unwrap().job;
+        assert!(!j.seeds.contains(&7));
         // 抜き出しは時間が変わらないので、歌詞の位置を元の曲から写す
         let mut src = src;
         src.sections = vec![Section::default()];
