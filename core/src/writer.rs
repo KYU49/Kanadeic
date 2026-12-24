@@ -15,7 +15,7 @@ Keep every genre, instrument and mood the user names; never replace them with so
 Translate everything into English, even when the idea is only a list of words. Use the usual English or romanized names: 三味線 = shamisen, 和太鼓 = taiko drums, 尺八 = shakuhachi, 琴 = koto, 電波ソング = denpa song, アニソン = anime song, 歌謡曲 = kayokyoku, 演歌 = enka, バラード = ballad.
 Do not name artists. Do not mention lyrics or BPM numbers in the prompt.
 Then on a new line write "BPM: " and one number: the tempo the user gave, or a typical one for this genre.
-Typical tempos: techno 130, house 124, trance 138, drum and bass 174, dubstep 140, EDM 128, disco 118, punk 175, metal 150, rock 130, J-pop 125, anime song 150, city pop 108, funk 105, reggae 80, hip hop 90, trap 140, lo-fi 78, R&B 85, ballad 72, jazz 110, bossa nova 125, waltz 100, folk 100, chiptune 150, ambient 65.
+Any kind of ballad (including J-pop or rock ballads) is about 72. Other typical tempos: techno 130, house 124, trance 138, drum and bass 174, dubstep 140, EDM 128, disco 118, punk 175, metal 150, rock 130, J-pop 125, anime song 150, city pop 108, funk 105, reggae 80, hip hop 90, trap 140, lo-fi 78, R&B 85, jazz 110, bossa nova 125, waltz 100, folk 100, chiptune 150, ambient 65.
 Do not call the song slow or fast unless the user says so.
 
 Example idea: 和太鼓と三味線の速い和風ロック、男性ボーカル
@@ -40,12 +40,21 @@ pub fn to_prompt(engine: &Engine, model: &str, text: &str, cancel: &AtomicBool) 
     engine.set_stage("説明を英語に直し中");
     for seed in 0..3 {
         let out = engine.chat(model, TO_PROMPT, text, if seed == 0 { 0.0 } else { 0.5 }, seed, cancel)?;
-        let (p, bpm) = split_bpm(&out);
+        let (p, mut bpm) = split_bpm(&out);
+        // 小さなモデルは「J-POP のバラード」を J-POP の速さにしがちなので、頼んだ側に数字が無ければ直す
+        if bpm > 95 && ballad(&p) && !text.chars().any(|c| c.is_ascii_digit()) {
+            bpm = 72;
+        }
         if !p.is_empty() && !needs(&p) {
             return Ok((p, bpm));
         }
     }
     bail!("説明を英語に直せませんでした。書き方を変えるか、英語で書いてみてください")
+}
+
+fn ballad(prompt: &str) -> bool {
+    let p = prompt.to_lowercase();
+    p.contains("ballad") && !p.contains("power ballad")
 }
 
 fn split_bpm(out: &str) -> (String, i32) {
@@ -80,13 +89,33 @@ pub fn localize(engine: &Engine, model: &str, r: &mut Request, cancel: &AtomicBo
     Ok(())
 }
 
+/// その長さで無理なく歌える行数。前奏に 10 秒ほど、1 行に 5 秒ほど使うと見ている。
+pub fn capacity(seconds: f32) -> usize {
+    (((seconds - 10.0) / 5.0).round() as usize).clamp(4, 44)
+}
+
+/// 見出しを除いた、歌う行の数。
+pub fn count(t: &str) -> usize {
+    t.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('[')).count()
+}
+
+/// 行が多すぎる歌詞を、長いまとまりの終わりから 1 行ずつ減らして収める。
+fn fit(t: &str, max: usize) -> String {
+    let mut parts: Vec<Vec<&str>> = t.split("\n\n").map(|p| p.lines().collect()).collect();
+    while parts.iter().map(|p| p.iter().filter(|l| !l.starts_with('[')).count()).sum::<usize>() > max.max(parts.len()) {
+        let Some(p) = parts.iter_mut().rev().max_by_key(|p| p.len()) else { break };
+        p.pop();
+    }
+    parts.iter().map(|p| p.join("\n")).collect::<Vec<_>>().join("\n\n")
+}
+
 /// 曲に合う歌詞を書く。lang が空なら、説明の言葉に合わせる。
 pub fn lyrics(engine: &Engine, model: &str, idea: &str, lang: &str, seconds: f32, seed: i64, cancel: &AtomicBool) -> Result<String> {
     engine.set_stage("歌詞を書き中");
     let lang = if lang.is_empty() { guess_language(idea) } else { lang };
     let name = LANGUAGES.iter().find(|l| l.0 == lang && !lang.is_empty()).map_or("英語", |l| l.1);
     let sec = if seconds > 0.0 { seconds } else { 120.0 };
-    let lines = ((sec / 6.0).round() as i32).clamp(4, 44);
+    let lines = capacity(sec);
     let shape = match sec as i32 {
         ..=45 => "[Verse] [Chorus]",
         46..=80 => "[Verse] [Pre-Chorus] [Chorus]",
@@ -105,7 +134,8 @@ pub fn lyrics(engine: &Engine, model: &str, idea: &str, lang: &str, seconds: f32
     if lang == "ja" {
         t = japanese(&t);
     }
-    if t.lines().filter(|l| !l.is_empty() && !l.starts_with('[')).count() < 2 {
+    t = fit(&t, lines);
+    if count(&t) < 2 {
         bail!("歌詞をうまく書けませんでした。もう一度試してください");
     }
     Ok(t)
@@ -114,7 +144,7 @@ pub fn lyrics(engine: &Engine, model: &str, idea: &str, lang: &str, seconds: f32
 /// Qwen は日本語の中に中国の字体を混ぜることがあるので、日本の字体に直す。
 /// 日本語でも使う字(机・后・里など)は、間違えて変えないよう入れていない。
 fn japanese(s: &str) -> String {
-    const PAIRS: &str = "颜顔见見风風飞飛梦夢爱愛时時间間开開关関门門闻聞问問阳陽阴陰阶階际際陆陸队隊难難离離电電雾霧顺順须須频頻题題额額饮飲饭飯馆館马馬驰馳骑騎惊驚鱼魚鸟鳥鸣鳴龙竜齿歯这這进進远遠连連\
+    const PAIRS: &str = "乘乗颜顔见見风風飞飛梦夢爱愛时時间間开開关関门門闻聞问問阳陽阴陰阶階际際陆陸队隊难難离離电電雾霧顺順须須频頻题題额額饮飲饭飯馆館马馬驰馳骑騎惊驚鱼魚鸟鳥鸣鳴龙竜齿歯这這进進远遠连連\
 迟遅边辺过過达達还還选選递逓遗遺邮郵钟鐘铃鈴银銀铁鉄锁鎖镜鏡长長红紅纪紀约約级級线線组組细細终終结結给給绝絶统統继継续続绿緑缘縁编編缓緩网網罗羅圣聖脑脳脸顔胜勝东東丝糸两両严厳\
 丧喪个個丰豊临臨为為丽麗举挙义義乐楽习習书書买買亲親亿億仅僅从従仓倉们達价価众衆优優伤傷伟偉传伝伦倫侧側侦偵儿児兴興养養军軍农農冲衝决決冻凍净浄凉涼减減凤鳳划画刘劉则則刚剛创創\
 别別剧劇剑剣剂剤劝勧办弁务務动動劳労势勢华華单単卖売卢盧卫衛厅庁历歴压圧厌厭县県发発变変叹嘆吓嚇员員响響哑唖唤喚团団园園围囲图図圆円场場坏壊块塊坚堅坛壇坟墳坠墜执執扩拡扫掃扬揚\
@@ -176,6 +206,11 @@ mod tests {
         assert!(!needs("Rock ballad, café, 120 BPM — ok"));
         assert_eq!(split_bpm("Techno.\nIt builds.\nBPM: 128"), ("Techno. It builds.".into(), 128));
         assert_eq!(split_bpm("Rock.\nBPM: 9999").1, 0);
+        assert!(ballad("J-pop Ballad with piano.") && !ballad("Techno."));
+        // 行数を収めても、見出しは全部残る
+        let long = "[Verse]\na\nb\nc\nd\ne\n\n[Chorus]\nf\ng\nh";
+        assert_eq!(fit(long, 4), "[Verse]\na\nb\n\n[Chorus]\nf\ng");
+        assert_eq!((fit(long, 8).as_str(), count(long), capacity(60.0), capacity(0.0)), (long, 8, 10, 4));
         assert_eq!(japanese("君の笑颜が风に飞ぶ、梦の时间"), "君の笑顔が風に飛ぶ、夢の時間");
         let same = "机の上の本、后の月、里の秋、声・学校・会う・恋の歌・画面・写真・独り・礼・虫の音・叶う・据える・失踪・危惧・北斗・云う";
         assert_eq!(japanese(same), same);

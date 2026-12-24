@@ -297,19 +297,6 @@ impl Num {
         self.show(window, cx);
         cx.notify();
     }
-
-    pub fn set_max(&mut self, max: f32, window: &mut Window, cx: &mut Context<Self>) {
-        if (self.max - max).abs() > 0.01 {
-            self.max = max;
-            let (min, step, v) = (self.min, self.step, self.value.min(max));
-            self.slider = cx.new(|_| SliderState::new().min(min).max(max).step(step).default_value(v));
-            self._subs[0] = cx.subscribe_in(&self.slider, window, |this, _, e: &SliderEvent, window, cx| {
-                if let SliderEvent::Change(SliderValue::Single(v)) = e {
-                    this.commit(*v, true, window, cx);
-                }
-            });
-        }
-    }
 }
 
 impl Render for Num {

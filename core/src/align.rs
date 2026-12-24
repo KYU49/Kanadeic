@@ -1,30 +1,35 @@
-//! 注目度の行列から歌詞の時刻と区間を求める。公式の dit_alignment / dit_score と同じ計算。
+//! 注目度の行列から歌詞の時刻と区間を求める。点数は公式の dit_score と同じ計算。
 
 use crate::edit::{Line, Section};
 use crate::engine::Attention;
 
 /// 歌詞の行ごとの時刻と、[Verse] などの印から作った区間。
+///
+/// 公式の計算(全トークンを必ずどこかに割り当てる道筋探し)は、前奏があると最初の数行の時刻がつぶれる。
+/// 歌っていない間、注目が特定のトークンに集まる(捨て場になる)ためなので、それを除いたうえで、
+/// 「どの行も歌っていない時間」を認めて行ごとに割り当てる。
 pub fn timestamps(a: &Attention, lyrics: &str, duration: f32) -> (Vec<Line>, Vec<Section>) {
-    if a.tokens == 0 || a.frames == 0 {
+    if a.tokens == 0 || a.frames == 0 || a.heads == 0 {
         return (vec![], vec![]);
     }
-    let path = dtw(&consensus(a), a.tokens, a.frames);
-    let mut span = vec![None::<(usize, usize)>; a.tokens];
-    for (t, f) in path {
-        let s = span[t].get_or_insert((f, f));
-        s.0 = s.0.min(f);
-        s.1 = s.1.max(f);
+    let (n, m) = (a.tokens, a.frames);
+    let mut p = vec![0f32; n * m];
+    for h in a.data.chunks_exact(n * m) {
+        p.iter_mut().zip(h).for_each(|(o, v)| *o += v / a.heads as f32);
     }
+    let limit = (6.0 / n as f32).max(0.1);
+    let sink: Vec<bool> = p.chunks_exact(m).map(|r| r.iter().sum::<f32>() / m as f32 > limit).collect();
     // トークンの区切りと行の区切りをバイト位置で突き合わせる
-    let spf = duration / a.frames as f32;
-    let mut lines = vec![];
-    let mut tags: Vec<(String, f32)> = vec![];
-    let mut starts = Vec::with_capacity(a.tokens);
+    let mut starts = Vec::with_capacity(n);
     let mut at = 0;
     for b in &a.bytes {
         starts.push(at);
         at += b;
     }
+    // まとまりごとの (見出し, 行の番号の範囲)
+    let mut blocks: Vec<(String, std::ops::Range<usize>)> = vec![];
+    let mut texts: Vec<&str> = vec![];
+    let mut rows: Vec<Vec<f32>> = vec![];
     let mut pos = 0;
     for raw in lyrics.split_inclusive('\n') {
         let text = raw.trim();
@@ -33,35 +38,106 @@ pub fn timestamps(a: &Attention, lyrics: &str, duration: f32) -> (Vec<Line>, Vec
         if text.is_empty() {
             continue;
         }
-        let toks: Vec<(usize, usize)> =
-            (0..a.tokens).filter(|i| starts[*i] < to && starts[*i] + a.bytes[*i] > from).filter_map(|i| span[i]).collect();
-        let (Some(s), Some(e)) = (toks.iter().map(|t| t.0).min(), toks.iter().map(|t| t.1).max()) else { continue };
-        let (s, e) = (s as f32 * spf, (e + 1) as f32 * spf);
-        match text.strip_prefix('[').and_then(|t| t.strip_suffix(']')) {
-            Some(tag) => tags.push((tag.trim().to_string(), s)),
-            None => lines.push(Line { text: text.into(), start: s, end: e.min(duration) }),
+        if let Some(tag) = text.strip_prefix('[').and_then(|t| t.strip_suffix(']')) {
+            blocks.push((tag.trim().to_string(), texts.len()..texts.len()));
+            continue;
+        }
+        let mut row = vec![0f32; m];
+        for t in (0..n).filter(|i| !sink[*i] && starts[*i] < to && starts[*i] + a.bytes[*i] > from) {
+            row.iter_mut().zip(&p[t * m..]).for_each(|(o, v)| *o += v);
+        }
+        texts.push(text);
+        rows.push(row);
+        if let Some(b) = blocks.last_mut() {
+            b.1.end = texts.len();
         }
     }
-    let mut sections: Vec<Section> = vec![];
-    for (i, (name, start)) in tags.iter().enumerate() {
-        let start = if i == 0 { 0.0 } else { *start };
-        let end = tags.get(i + 1).map_or(duration, |t| t.1);
-        if end - start > 0.05 {
-            sections.push(Section { name: name.clone(), start, end });
-        }
+    let spf = duration / m as f32;
+    let spans = assign(&rows, m);
+    let mut lines = vec![];
+    let mut last = 0.0;
+    for (text, span) in texts.iter().zip(&spans) {
+        // 歌われていない行は、長さ 0 にして前の行の終わりに置く
+        let (start, end) = span.map_or((last, last), |(s, e)| (s as f32 * spf, (e as f32 * spf).min(duration)));
+        last = end;
+        lines.push(Line { text: text.to_string(), start, end });
     }
-    // 最初の歌い出しまでが長ければ、前奏として分ける
-    if let (Some(first), Some(s)) = (lines.first().map(|l| l.start), sections.first_mut())
-        && first > 4.0
-        && s.end > first
-        && !s.name.to_lowercase().contains("intro")
-        && kind(&s.name) != "inst"
-    {
-        s.start = (first - 0.3).max(0.0);
-        let end = s.start;
-        sections.insert(0, Section { name: "Intro".into(), start: 0.0, end });
-    }
+    let sections = sections(&blocks, &lines, duration);
     (lines, sections)
+}
+
+/// 各フレームを、どれかの行か「歌っていない」に順番どおり割り当てる。行ごとの (始まり, 終わり) を返す。
+fn assign(rows: &[Vec<f32>], frames: usize) -> Vec<Option<(usize, usize)>> {
+    /// 歌っているとみなす注目度の下限
+    const FLOOR: f32 = 0.08;
+    let states = rows.len() * 2 + 1; // 偶数は歌っていない間、奇数は行
+    let mut best = vec![0f32; states];
+    let mut from = vec![0u32; states * frames];
+    for f in 0..frames {
+        let mut top = 0;
+        let mut next = vec![0f32; states];
+        for s in 0..states {
+            // 同じ点なら、今の状態にとどまる
+            if best[s] >= best[top] {
+                top = s;
+            }
+            from[f * states + s] = top as u32;
+            next[s] = best[top];
+            if s % 2 == 1 {
+                let (r, a, b) = (&rows[s / 2], f.saturating_sub(2), (f + 3).min(frames));
+                next[s] += r[a..b].iter().sum::<f32>() / (b - a) as f32 - FLOOR;
+            }
+        }
+        best = next;
+    }
+    let mut s = (0..states).max_by(|a, b| best[*a].total_cmp(&best[*b])).unwrap_or(0);
+    let mut out = vec![None::<(usize, usize)>; rows.len()];
+    for f in (0..frames).rev() {
+        if s % 2 == 1 {
+            let e = out[s / 2].get_or_insert((f, f + 1));
+            e.0 = f;
+        }
+        s = from[f * states + s] as usize;
+    }
+    out
+}
+
+/// 見出しのまとまりを、歌われた時刻をもとに区間へ直す。
+fn sections(blocks: &[(String, std::ops::Range<usize>)], lines: &[Line], duration: f32) -> Vec<Section> {
+    // 歌が 1 つも見つからなければ、見出しの場所も分からない
+    if !lines.iter().any(Line::sung) {
+        return vec![];
+    }
+    let mut out: Vec<Section> = vec![];
+    let mut sung_end = 0f32;
+    for (name, r) in blocks {
+        let sung: Vec<&Line> = lines[r.clone()].iter().filter(|l| l.sung()).collect();
+        let start = match (sung.first(), r.is_empty()) {
+            (Some(l), _) => (l.start - 0.3).max(sung_end),
+            // 間奏など、歌詞の無い区間は前の歌の終わりから
+            (None, true) => sung_end,
+            (None, false) => continue,
+        };
+        sung_end = sung.last().map_or(sung_end, |l| l.end);
+        out.push(Section { name: name.clone(), start, end: duration });
+    }
+    // 前奏と後奏がはっきり長ければ、区間として分ける
+    if let Some(s) = out.first_mut() {
+        if s.start > 3.0 && !["intro", "inst"].contains(&kind(&s.name)) {
+            let end = s.start;
+            out.insert(0, Section { name: "Intro".into(), start: 0.0, end });
+        } else {
+            s.start = 0.0;
+        }
+    }
+    if sung_end > 0.0 && duration - sung_end > 5.0 && out.last().is_some_and(|s| !["outro", "inst"].contains(&kind(&s.name))) {
+        out.push(Section { name: "Outro".into(), start: sung_end, end: duration });
+    }
+    for i in 1..out.len() {
+        out[i - 1].end = out[i].start;
+    }
+    out.retain(|s| s.end - s.start > 0.5);
+    out
 }
 
 /// 区間の種類(色分け用)。
@@ -85,62 +161,6 @@ pub fn kind(name: &str) -> &'static str {
     } else {
         "other"
     }
-}
-
-fn median(v: &mut [f32]) -> f32 {
-    let n = v.len();
-    if n == 0 {
-        return 0.0;
-    }
-    let (_, m, _) = v.select_nth_unstable_by((n - 1) / 2, f32::total_cmp);
-    let lo = *m;
-    if n % 2 == 1 {
-        return lo;
-    }
-    let (_, m, _) = v.select_nth_unstable_by(n / 2, f32::total_cmp);
-    (lo + *m) / 2.0
-}
-
-/// 行・列の両方向で際立つ所だけを残す。
-fn consensus(a: &Attention) -> Vec<f32> {
-    let (n, m) = (a.tokens, a.frames);
-    let mut all = Vec::with_capacity(a.data.len());
-    for h in a.data.chunks_exact(n * m) {
-        let mut p = vec![0f32; n * m];
-        for (r, o) in h.chunks_exact(m).zip(p.chunks_exact_mut(m)) {
-            let s: f32 = r.iter().map(|v| v.exp()).sum();
-            o.iter_mut().zip(r).for_each(|(o, v)| *o = v.exp() / s);
-        }
-        let mut sum = vec![0f32; m];
-        for r in h.chunks_exact(m) {
-            sum.iter_mut().zip(r).for_each(|(s, v)| *s += v.exp());
-        }
-        for (r, o) in h.chunks_exact(m).zip(p.chunks_exact_mut(m)) {
-            o.iter_mut().zip(r).zip(&sum).for_each(|((o, v), s)| *o *= v.exp() / s);
-        }
-        let mut tmp = vec![];
-        for r in p.chunks_exact_mut(m) {
-            tmp.clear();
-            tmp.extend_from_slice(r);
-            let med = 2.0 * median(&mut tmp);
-            r.iter_mut().for_each(|v| *v = (*v - med).max(0.0));
-        }
-        for f in 0..m {
-            tmp.clear();
-            tmp.extend((0..n).map(|t| p[t * m + f]));
-            let med = 2.0 * median(&mut tmp);
-            (0..n).for_each(|t| p[t * m + f] = (p[t * m + f] - med).max(0.0));
-        }
-        all.extend(p.into_iter().map(|v| v * v));
-    }
-    let k = all.len() as f64;
-    let mean = all.iter().map(|v| *v as f64).sum::<f64>() / k;
-    let std = (all.iter().map(|v| (*v as f64 - mean).powi(2)).sum::<f64>() / k).sqrt();
-    let mut out = vec![0f32; n * m];
-    for h in all.chunks_exact(n * m) {
-        out.iter_mut().zip(h).for_each(|(o, v)| *o += ((*v as f64 - mean) / (std + 1e-9)) as f32 / a.heads as f32);
-    }
-    out
 }
 
 /// 値の合計が最大になる、戻らない道筋 (トークン, フレーム)。
@@ -239,6 +259,7 @@ pub fn lyric_score(a: &Attention, lyrics: &str) -> f32 {
 pub fn to_lrc(lines: &[Line]) -> String {
     lines
         .iter()
+        .filter(|l| l.sung())
         .map(|l| {
             let c = (l.start * 100.0).round() as u32;
             format!("[{:02}:{:02}.{:02}]{}\n", c / 6000, c / 100 % 60, c % 100, l.text)
@@ -264,11 +285,34 @@ mod tests {
         let a = Attention { heads: 1, tokens: n, frames: m, fps: 10.0, bytes: vec![1; n], data };
         let (l, s) = timestamps(&a, lyrics, 9.0);
         assert_eq!(l.len(), 2);
-        assert!((l[0].start - 4.0).abs() < 0.11 && (l[0].end - 6.0).abs() < 0.11, "{l:?}");
-        assert!((l[1].start - 7.0).abs() < 0.11 && (l[1].end - 9.0).abs() < 0.11, "{l:?}");
-        assert_eq!((s[0].start, s[0].end), (0.0, 9.0));
+        assert!((l[0].start - 4.0).abs() < 0.31 && (l[0].end - 6.0).abs() < 0.31, "{l:?}");
+        assert!((l[1].start - 7.0).abs() < 0.31 && (l[1].end - 9.0).abs() < 0.31, "{l:?}");
+        assert_eq!((s[0].start, s[1].start, s[1].end), (0.0, s[0].end, 9.0));
         assert!(lyric_score(&a, lyrics) > 0.9);
         assert_eq!(to_lrc(&[Line { text: "あ".into(), start: 61.234, end: 62.0 }]), "[01:01.23]あ\n");
+    }
+
+    #[test]
+    fn 前奏と歌われない行があっても時刻がずれない() {
+        // 1 文字 1 トークン。「c」は、歌っていない間の注目の捨て場になっている
+        let lyrics = "[V]\nab\ncd\nef\n[C]\ngh";
+        let (n, m) = (lyrics.len(), 400);
+        let mut data = vec![0.0; n * m];
+        let mut put = |c: char, r: std::ops::Range<usize>, v: f32| {
+            let t = lyrics.find(c).unwrap();
+            r.for_each(|f| data[t * m + f] = v);
+        };
+        put('c', 0..400, 0.8);
+        put('b', 100..150, 0.4);
+        put('d', 160..200, 0.4);
+        put('g', 220..250, 0.4);
+        let a = Attention { heads: 1, tokens: n, frames: m, fps: 10.0, bytes: vec![1; n], data };
+        let (l, s) = timestamps(&a, lyrics, 40.0);
+        let at: Vec<(i32, i32)> = l.iter().map(|l| (l.start.round() as i32, l.end.round() as i32)).collect();
+        assert_eq!(at, [(10, 15), (16, 20), (20, 20), (22, 25)]);
+        assert_eq!(l.iter().map(Line::sung).collect::<Vec<_>>(), [true, true, false, true]);
+        assert_eq!(s.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["Intro", "V", "C", "Outro"]);
+        assert!((s[3].start - 25.0).abs() < 0.3 && s[3].end == 40.0);
     }
 
     #[test]

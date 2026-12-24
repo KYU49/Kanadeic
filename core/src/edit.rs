@@ -13,6 +13,13 @@ pub struct Line {
     pub end: f32,
 }
 
+impl Line {
+    /// 実際に歌われているか。曲に入りきらず飛ばされた行は、長さがほぼ 0 になる。
+    pub fn sung(&self) -> bool {
+        self.end - self.start >= (self.text.chars().count() as f32 * 0.04).max(0.25)
+    }
+}
+
 /// イントロ・サビなどの区間(秒)。
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Section {

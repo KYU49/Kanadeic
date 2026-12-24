@@ -32,7 +32,7 @@ impl Bench {
                 models: std::env::var("KANADEIC_MODELS").expect("KANADEIC_MODELS を指定してください").into(),
                 adapters: std::env::var("KANADEIC_ADAPTERS").map(PathBuf::from).unwrap_or_else(|_| out.join("adapters")),
                 device: String::new(),
-                keep_loaded: false,
+                keep_loaded: std::env::var("KANADEIC_KEEP").is_ok(),
                 vae_chunk: 0,
                 max_batch: 2,
             })
@@ -199,6 +199,7 @@ fn 日本語の説明から英訳と作詞をして歌ものを作れる() {
         println!("{t}\n  → {p} [{bpm}]");
         assert!(p.to_lowercase().contains(want), "{want} が抜けている");
         assert!((40..=220).contains(&bpm));
+        assert!(want != "ballad" || bpm <= 95, "バラードなのに {bpm}");
         assert!(want != "techno" || (115..=150).contains(&bpm), "テクノなのに {bpm}");
     }
     let mut r = b.req(&b.turbo);
@@ -233,5 +234,31 @@ fn 学習したアダプターが音に効く() {
         println!("{a}: 付けないときとの差 {d:.5}、最大音量 {:.2}", p.peak());
         assert!(d > 1e-4, "{a} が効いていない");
         assert!(p.peak() > 0.05);
+    }
+}
+
+/// 前奏を短くする書き方を比べる。
+#[test]
+#[ignore]
+fn 前奏の比較() {
+    let b = Bench::new();
+    let cap = "City pop with a cool, late-night highway mood. Smooth synths, slap bass and a steady groove. A female vocal leads.";
+    let ly = "[Verse]\n夜の風が走る道を\nメロディが冷たい\n街の灯りが流れて\nリズムは電気のように\n\n[Pre-Chorus]\n流れ続けている\n都市の息が鼓動を\n\n[Chorus]\n夜の高速路に\n君が映る\n電波と風が交わる\n冷たいメロディ";
+    let v: Vec<(&str, String, String)> = vec![
+        ("そのまま", cap.into(), ly.into()),
+        ("短い前奏の見出し", cap.into(), format!("[Intro - short]\n\n{ly}")),
+        ("説明で頼む", format!("{cap} The vocal enters right away after a very short intro."), ly.into()),
+        ("見出しと説明", format!("{cap} The vocal enters right away after a very short intro."), format!("[Intro - short]\n\n{ly}")),
+    ];
+    // 時間がかかるので、KANADEIC_ONLY で 1 つだけ試せるようにする
+    let only = std::env::var("KANADEIC_ONLY").unwrap_or_default();
+    for (name, c, l) in v.into_iter().filter(|v| v.0.contains(&only)) {
+        let mut r = b.req(&b.turbo);
+        (r.caption, r.lyrics, r.duration, r.bpm) = (c, l, 60.0, 108);
+        for o in b.go("intro", Job { request: r, seeds: vec![1, 2, 3], max_batch: 2, ..Default::default() }) {
+            let sung = o.lines.iter().filter(|l| l.sung()).count();
+            let at: Vec<String> = o.lines.iter().map(|l| format!("{:.0}-{:.0}", l.start, l.end)).collect();
+            println!("＞{name}: 歌われた行 {sung}/{} {}", o.lines.len(), at.join(" "));
+        }
     }
 }

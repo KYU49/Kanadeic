@@ -760,6 +760,32 @@ index 0000000..9dd9373
 +    }
 +    return 0;
 +}
+diff --git a/src/fsq-tok.h b/src/fsq-tok.h
+index 8f6e616..96eb3b2 100644
+--- a/src/fsq-tok.h
++++ b/src/fsq-tok.h
+@@ -40,15 +40,17 @@ struct TokGGML {
+ };
+ 
+ // FSQ encode: 6 raw values from project_in -> flat integer index
+-// Matches Python vector_quantize_pytorch FSQ.symmetry_preserving_bound() + codes_to_indices()
+-// QL(x) = 2/(L-1) * floor((L-1)*(tanh(x)+1)/2 + 0.5) - 1
+-// code = floor((L-1) * (tanh(x) + 1) / 2 + 0.5)  ->  integer [0, L-1]
++// Kanadeic: matches Python vector_quantize_pytorch ResidualFSQ (bound_hard_clamp = True):
++// the input is soft-clamped, x = tanh(x / c) * c with c = 1 + 1/(L-1), then FSQ hard-clamps it to [-1, 1]
++// code = floor((L-1) * (clamp(x) + 1) / 2 + 0.5)  ->  integer [0, L-1]
+ static int fsq_encode_index(const float * raw_vals) {
+     int index = 0;
+     int mult  = 1;
+     for (int d = 0; d < FSQ_NDIMS; d++) {
+         int   L    = FSQ_LEVELS[d];
+-        float t    = tanhf(raw_vals[d]);
++        float c    = 1.0f + 1.0f / (float) (L - 1);
++        float t    = tanhf(raw_vals[d] / c) * c;
++        t          = t < -1.0f ? -1.0f : (t > 1.0f ? 1.0f : t);
+         int   code = (int) floorf((float) (L - 1) * (t + 1.0f) / 2.0f + 0.5f);
+         if (code < 0) {
+             code = 0;
 diff --git a/src/gguf-weights.h b/src/gguf-weights.h
 index 6adc2b0..07c62c9 100644
 --- a/src/gguf-weights.h

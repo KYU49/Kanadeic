@@ -65,6 +65,8 @@ pub struct Job {
     pub score_scale: f32,
     /// 生成後に歌声だけを抜き出す(伴奏なしの指定)。使う base モデル名
     pub vocals_only: Option<String>,
+    /// 元の曲と時間が同じなので、調べずに写す歌詞の位置と区間
+    pub timed: Option<(Vec<Line>, Vec<Section>)>,
     /// 説明の英訳と作詞に使うモデル名
     pub writer: Option<String>,
 }
@@ -87,6 +89,7 @@ impl Default for Job {
             score: false,
             score_scale: 0.5,
             vocals_only: None,
+            timed: None,
             writer: None,
         }
     }
@@ -253,6 +256,9 @@ fn finish(engine: &Engine, job: &Job, r: &Request, m: Rendered, cancel: &AtomicB
     }
     pcm = polish(&pcm, &job.finish);
     let mut out = Output { pcm, latent, request: r.clone(), lines: vec![], sections: vec![], score: None };
+    if let Some((l, s)) = &job.timed {
+        (out.lines, out.sections) = (l.clone(), s.clone());
+    }
     out.request.duration = out.pcm.seconds();
     if job.align || job.score {
         // 位置調べと採点は、うまくいかなくても曲は残す

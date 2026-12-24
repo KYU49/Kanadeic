@@ -757,7 +757,7 @@ impl Editor {
         cx.notify();
     }
 
-    fn wheel(&mut self, e: &ScrollWheelEvent, cx: &mut Context<Self>) {
+    fn wheel(&mut self, e: &ScrollEvent, cx: &mut Context<Self>) {
         let d = e.delta.pixel_delta(px(20.));
         let w = self.view.1 - self.view.0;
         if e.modifiers.shift || d.x.abs() > d.y.abs() {
@@ -902,7 +902,7 @@ impl Editor {
                         .size_full(),
                     )
                     .on_mouse_down(MouseButton::Left, cx.listener(|this, e: &MouseDownEvent, _, cx| this.mouse_down(e, cx)))
-                    .on_scroll_wheel(cx.listener(|this, e: &ScrollWheelEvent, _, cx| this.wheel(e, cx))),
+                    .on_scroll(cx.listener(|this, e: &ScrollEvent, _, cx| this.wheel(e, cx))),
             )
             .when(!o.hist.now.lines.is_empty(), |d| d.child(row(28.).children(lines)))
     }
@@ -1094,8 +1094,9 @@ impl Editor {
                 .rounded(px(4.))
                 .cursor_pointer()
                 .hover(|s| s.bg(theme::hover()))
-                .when(now, |d| d.bg(theme::picked()).font_weight(FontWeight::BOLD))
-                .child(div().w(px(44.)).flex_none().text_size(px(12.)).text_color(theme::muted()).child(ui::clock1(l.start)))
+                .when(now && l.sung(), |d| d.bg(theme::picked()).font_weight(FontWeight::BOLD))
+                .when(!l.sung(), |d| d.opacity(0.5).tooltip(|w, cx| gpui_component::tooltip::Tooltip::new(tr("この行は歌われていないようです。長さを延ばすか、行を減らしてみてください")).build(w, cx)))
+                .child(div().w(px(44.)).flex_none().text_size(px(12.)).text_color(theme::muted()).child(if l.sung() { ui::clock1(l.start) } else { "—".into() }))
                 .child(div().flex_1().min_w_0().text_size(px(13.)).child(l.text.clone()))
                 .on_click(cx.listener(move |this, _, _, cx| this.seek(a, cx)))
         });

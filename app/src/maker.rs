@@ -14,9 +14,10 @@ use kanadeic_core::edit::Doc;
 use kanadeic_core::form::{self, Effort, Form, SourceSong, Task, Voice};
 use kanadeic_core::generate::Input as Audio;
 use kanadeic_core::library::{Library, Song};
-use kanadeic_core::models::{self, Kind as ModelKind};
+use kanadeic_core::models::Kind as ModelKind;
 use kanadeic_core::pcm::Pcm;
 use kanadeic_core::request::{Request, TRACKS};
+use kanadeic_core::writer;
 use std::collections::HashMap;
 use std::path::PathBuf;
 
@@ -58,7 +59,7 @@ pub struct Maker {
     preparing: bool,
     resync: bool,
     listed: (usize, usize),
-    subs: Vec<Subscription>,
+    _subs: Vec<Subscription>,
 }
 
 fn num_ref<'a>(f: &'a mut Form, key: &str) -> &'a mut f32 {
@@ -299,7 +300,7 @@ impl Maker {
             preparing: false,
             resync: true,
             listed: (0, 0),
-            subs,
+            _subs: subs,
         }
     }
 
@@ -389,6 +390,12 @@ impl Maker {
     /// 編集画面の曲と選択範囲が変わった。
     pub fn set_live(&mut self, live: Option<Live>, cx: &mut Context<Self>) {
         self.live = live;
+        // 元の曲がまだ空なら、開いた曲を入れておく
+        if self.source.is_none() && self.f.task.needs_source() && self.live.is_some() {
+            self.source = self.live.as_ref().map(|l| l.id.clone());
+            self.fill_lyrics();
+            self.resync = true;
+        }
         let range = self.live_range();
         if range != self.f.range {
             self.f.range = range;
@@ -428,7 +435,7 @@ impl Maker {
         if t.needs_source() && self.source.is_none() {
             self.source = self.live.as_ref().map(|l| l.id.clone());
         }
-        if t == Task::Complete && self.f.tracks == ["vocals"] {
+        if t == Task::Complete && self.f.tracks.len() < 2 {
             self.f.tracks = ["drums", "bass", "guitar", "keyboard"].map(String::from).to_vec();
         } else if matches!(t, Task::AddPart | Task::Extract) {
             self.f.tracks.truncate(1);
@@ -535,7 +542,7 @@ impl Maker {
         if self.preparing {
             return;
         }
-        let f = self.f.clone();
+        let mut f = self.f.clone();
         let (lib, set, models) = {
             let s = self.studio.read(cx);
             (s.library(), s.settings.clone(), s.models())
@@ -548,6 +555,9 @@ impl Maker {
         let mut title = f.task.label().to_string();
         if let Some(s) = &song {
             title = format!("{}: {}", tr(&title), s.title);
+            if f.title.trim().is_empty() {
+                f.title = f.derived_title(&s.title);
+            }
         } else if !f.title.is_empty() {
             title = f.title.clone();
         }
@@ -809,6 +819,9 @@ impl Maker {
             Task::Repaint => "この範囲の歌詞",
             _ => "歌詞",
         };
+        // 長さに対して行が多すぎると、モデルが行を飛ばして歌う
+        let room = writer::capacity(self.f.duration);
+        let crowded = (new && !auto && self.f.duration > 0.0 && writer::count(&self.f.lyrics) as f32 > room as f32 * 1.2).then_some(room);
         const TAGS: [&str; 7] = ["Intro", "Verse", "Pre-Chorus", "Chorus", "Bridge", "Guitar Solo", "Outro"];
         div()
             .flex()
@@ -834,6 +847,7 @@ impl Maker {
                     ui::chip(("lyric-tag", i), t, false).on_click(cx.listener(move |this, _, _, cx| this.append("lyrics", &format!("[{t}]\n"), "\n\n", cx)))
                 })))
             })
+            .when_some(crowded, |d, n| d.child(ui::hint(trf("この長さで歌えるのは {} 行くらいです。多いと、飛ばされる行が出ます", &[&n.to_string()]))))
             .child(self.pick("歌う言語", "language"))
     }
 
@@ -1159,7 +1173,3 @@ impl Render for Maker {
     }
 }
 
-/// base 系のモデルが手元にあるか。
-pub fn has_base(local: &[models::Local]) -> bool {
-    local.iter().any(|m| models::is_base(&m.name))
-}

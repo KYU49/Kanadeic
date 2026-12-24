@@ -372,7 +372,7 @@ Scalar を使う	Use scalar	使用 Scalar
 選んだ範囲(選ばなければ全体)を、別の雰囲気に変えます。	Changes the mood of the selection, or of the whole song.	将所选范围（未选则整首）改为其他氛围。
 歌だけの音に伴奏を、伴奏だけの音に歌などを付けます。	Adds backing to vocals, or vocals to backing.	为人声添加伴奏，或为伴奏添加人声等。
 元の曲に合うパートを 1 つ作ります。	Creates one part that fits the song.	生成一个与原曲相配的声部。
-元の曲から、選んだパートの音だけを取り出します。	Takes only the chosen part out of the song.	从原曲中仅提取所选声部。
+元の曲から、選んだパートの音だけを取り出します。分かれ方は毎回変わるので、曲数を増やして良いものを選べます。	Takes only the chosen part out of the song. Results vary, so make several and pick the best.	从原曲中仅提取所选声部。每次结果不同，可增加数量后挑选。
 おまかせ	Auto	自动
 女声	Female	女声
 男声	Male	男声
@@ -534,3 +534,5 @@ BPM・キー・拍子は付けない	Skip BPM, key and meter	不标注 BPM、调
 曲の「作り方を左の欄に戻す」を押すと、その曲の音声コードが入ります。取り込んだ曲は、先に「音から下書き」をしてください	"Load its settings into the panel" fills in the audio codes of a song. For imported audio, draft from the audio first	点击歌曲的“将设置恢复到左栏”会填入其音频代码。导入的歌曲请先“从音频起草”
 書き出すとき、作り方のファイル(JSON)も添える	Also export the settings as JSON	导出时附带生成设置 (JSON)
 作った LoRA は、同じ大きさ(XL か無印か)のモデルでだけ使えます	The LoRA works only with models of the same size (XL or not)	LoRA 仅可用于相同大小（XL 或普通）的模型
+この行は歌われていないようです。長さを延ばすか、行を減らしてみてください	This line does not seem to be sung. Try a longer song or fewer lines	这一行似乎没有被演唱，请延长歌曲或减少行数
+この長さで歌えるのは {} 行くらいです。多いと、飛ばされる行が出ます	About {} lines fit in this length. Extra lines may be skipped	此长度大约可演唱 {} 行，过多时可能会被跳过

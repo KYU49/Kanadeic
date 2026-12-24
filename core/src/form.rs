@@ -52,7 +52,7 @@ impl Task {
             Task::Restyle => "選んだ範囲(選ばなければ全体)を、別の雰囲気に変えます。",
             Task::Complete => "歌だけの音に伴奏を、伴奏だけの音に歌などを付けます。",
             Task::AddPart => "元の曲に合うパートを 1 つ作ります。",
-            Task::Extract => "元の曲から、選んだパートの音だけを取り出します。",
+            Task::Extract => "元の曲から、選んだパートの音だけを取り出します。分かれ方は毎回変わるので、曲数を増やして良いものを選べます。",
         }
     }
 
@@ -441,7 +441,13 @@ pub fn lyrics_in(lines: &[Line], range: (f32, f32)) -> String {
 }
 
 fn join(parts: &[&str]) -> String {
-    parts.iter().map(|p| p.trim()).filter(|p| !p.is_empty()).collect::<Vec<_>>().join(", ")
+    let mut out = String::new();
+    for p in parts.iter().map(|p| p.trim()).filter(|p| !p.is_empty()) {
+        // 文の終わりのあとに読点を重ねない
+        out += if out.is_empty() { "" } else if out.ends_with(['。', '.', '!', '?', '!', '?']) { " " } else { ", " };
+        out += p;
+    }
+    out
 }
 
 impl Form {
@@ -476,6 +482,19 @@ impl Form {
             Effort::High => m.pick(Role::Sft).or_else(|_| m.pick(Role::Base)),
             _ => m.pick(Role::Turbo),
         }
+    }
+
+    /// 元の曲から作ったものの名前。「夜明け(カバー)」「夜明け(ドラム)」のように、何をしたかを添える。
+    pub fn derived_title(&self, source: &str) -> String {
+        let part = |t: &str| crate::request::TRACKS.iter().find(|x| x.0 == t).map(|x| x.1);
+        let what = match self.task {
+            Task::Extract | Task::AddPart => self.tracks.first().and_then(|t| part(t)).unwrap_or(self.task.label()),
+            _ => self.task.label(),
+        };
+        // 作り直しを重ねても、かっこが増え続けないようにする
+        let known = |s: &str| Task::ALL.iter().any(|t| t.label() == s) || crate::request::TRACKS.iter().any(|t| t.1 == s);
+        let base = source.strip_suffix(')').and_then(|s| s.rsplit_once('(')).filter(|(_, l)| known(l)).map_or(source, |(b, _)| b);
+        format!("{base}({what})")
     }
 
     pub fn lm(&self, m: &Models) -> Result<String> {
@@ -594,6 +613,8 @@ impl Form {
         let mut splice = None;
         let mut input = src.map(|s| s.input.clone());
         let mut align = set.auto_lrc;
+        let mut score = set.auto_score;
+        let mut timed = None;
         let mut vocals_only = None;
         let mut refs = refs;
         let a = &self.adv;
@@ -763,6 +784,15 @@ impl Form {
                 }
                 if self.task != Task::Complete {
                     align &= sings;
+                    // 1 つのパートだけの音は、曲としての採点に向かない
+                    score = false;
+                }
+                // 時間は元の曲のままなので、歌を新しく付けるとき以外は歌詞の位置も写せる
+                let new_song = sings && self.task != Task::Extract;
+                if !new_song && !s.sections.is_empty() && (self.task != Task::Complete || r.lyrics == s.request.lyrics) {
+                    let keep = self.task == Task::Complete || sings;
+                    timed = Some((if keep { s.lines.clone() } else { vec![] }, s.sections.clone()));
+                    align = false;
                 }
             }
         }
@@ -787,9 +817,10 @@ impl Form {
             max_batch: m.tier.batch.min(n),
             finish,
             align,
-            score: set.auto_score,
+            score,
             score_scale: set.score_scale,
             vocals_only,
+            timed,
             writer: set.translate.then(|| m.pick(Role::Text).ok()).flatten(),
         };
         let base = src.map(|s| Doc::new(&s.input.pcm, s.lines.clone(), s.sections.clone()));
@@ -982,6 +1013,14 @@ mod tests {
     }
 
     #[test]
+    fn 作り替えた曲には何をしたか分かる名前を付ける() {
+        let f = |task| Form { task, tracks: vec!["drums".into()], ..Default::default() };
+        assert_eq!(f(Task::Cover).derived_title("夜明け #1"), "夜明け #1(カバー)");
+        assert_eq!(f(Task::Extract).derived_title("夜明け(カバー)"), "夜明け(ドラム)");
+        assert_eq!(f(Task::Cover).derived_title("歌(仮)"), "歌(仮)(カバー)");
+    }
+
+    #[test]
     fn 大きさの違うモデルに差し替える() {
         let mut m = models();
         let l = |n: &str| Local { name: n.into(), ..m.local.iter().find(|l| l.kind == models::Kind::Dit).unwrap().clone() };
@@ -1051,6 +1090,14 @@ mod tests {
         let r = f.plan(&m, Some(&src), vec![], &s).unwrap().job.request;
         assert_eq!((r.track.as_str(), r.task_type.as_str(), r.guidance_scale), ("drums | bass", "complete", 7.0));
         assert!(r.synth_model.contains("base"));
+        // 抜き出しは時間が変わらないので、歌詞の位置を元の曲から写す
+        let mut src = src;
+        src.sections = vec![Section::default()];
+        src.lines = vec![Line::default()];
+        let job = |t: &str| Form { task: Task::Extract, tracks: vec![t.into()], ..Default::default() }.plan(&m, Some(&src), vec![], &s).unwrap().job;
+        let (v, d) = (job("vocals"), job("drums"));
+        assert!(!v.align && !v.score && v.timed.as_ref().is_some_and(|t| t.0.len() == 1 && t.1.len() == 1));
+        assert!(d.timed.is_some_and(|t| t.0.is_empty() && t.1.len() == 1));
     }
 
     #[test]
