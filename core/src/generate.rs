@@ -5,7 +5,9 @@ use crate::edit::{Line, Section};
 use crate::engine::{Engine, Rendered, Source};
 use crate::library::{Library, Score, Song, auto_title};
 use crate::pcm::{Pcm, db_to_gain};
+use crate::form::guess_language;
 use crate::request::{INSTRUMENTAL, Request, random_seed};
+use crate::writer;
 use anyhow::{Result, bail};
 use serde_json::Value;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -63,6 +65,8 @@ pub struct Job {
     pub score_scale: f32,
     /// 生成後に歌声だけを抜き出す(伴奏なしの指定)。使う base モデル名
     pub vocals_only: Option<String>,
+    /// 説明の英訳と作詞に使うモデル名
+    pub writer: Option<String>,
 }
 
 impl Default for Job {
@@ -83,6 +87,7 @@ impl Default for Job {
             score: false,
             score_scale: 0.5,
             vocals_only: None,
+            writer: None,
         }
     }
 }
@@ -112,6 +117,9 @@ pub fn run(engine: &Engine, job: &Job, cancel: &AtomicBool, mut each: impl FnMut
         .map(|s| Request { seed: *s, lm_batch_size: 1, synth_batch_size: 1, output_format: "wav32".into(), ..job.request.clone() })
         .collect();
 
+    if let Some(w) = &job.writer {
+        prepare(engine, job, w, &mut reqs, cancel)?;
+    }
     if job.think && lm_applies(&job.request.task_type) && job.request.audio_codes.is_empty() {
         reqs = think(engine, job, reqs, cancel)?;
     }
@@ -124,7 +132,7 @@ pub fn run(engine: &Engine, job: &Job, cancel: &AtomicBool, mut each: impl FnMut
         let part = &reqs[done..(done + batch).min(reqs.len())];
         let src = job.source.as_ref().map_or(Source::None, Input::source);
         let rf = reference.as_ref().map_or(Source::None, Source::Pcm);
-        let made = match engine.synth(part, src, rf, cancel) {
+        let made = match synth_sound(engine, part, src, rf, cancel) {
             Ok(m) => m,
             // まとめて作れなかったら 1 曲ずつに落としてやり直す
             Err(e) if batch > 1 && !cancel.load(Ordering::Relaxed) && format!("{e}").contains("メモリ") => {
@@ -143,6 +151,61 @@ pub fn run(engine: &Engine, job: &Job, cancel: &AtomicBool, mut each: impl FnMut
         }
     }
     Ok(())
+}
+
+/// 説明を英語に直し、おまかせの歌詞を書く。
+fn prepare(engine: &Engine, job: &Job, writer: &str, reqs: &mut [Request], cancel: &AtomicBool) -> Result<()> {
+    let mut one = job.request.clone();
+    writer::localize(engine, writer, &mut one, cancel)?;
+    let auto = one.lyrics.trim().is_empty() && lm_applies(&one.task_type);
+    let mut shared = None;
+    for r in reqs.iter_mut() {
+        r.caption = one.caption.clone();
+        r.source_caption = one.source_caption.clone();
+        r.lm_negative_prompt = one.lm_negative_prompt.clone();
+        r.dit_negative_prompt = one.dit_negative_prompt.clone();
+        r.bpm = one.bpm;
+        if auto {
+            // 設計図を使い回すなら歌詞も同じにする
+            if shared.is_none() || job.think_each {
+                shared = Some(writer::lyrics(engine, writer, &job.request.caption, &r.vocal_language, r.duration, r.seed, cancel)?);
+            }
+            r.lyrics = shared.clone().unwrap_or_default();
+            if r.vocal_language.is_empty() {
+                r.vocal_language = guess_language(&r.lyrics).into();
+            }
+        }
+    }
+    Ok(())
+}
+
+/// 波形が片側へ張り付いた、壊れた音か。
+fn broken(pcm: &Pcm) -> bool {
+    let n = pcm.0.len().max(1) as f64;
+    let (l, r) = pcm.0.iter().fold((0f64, 0f64), |t, f| (t.0 + f[0] as f64, t.1 + f[1] as f64));
+    (l / n).abs().max((r / n).abs()) > 0.05
+}
+
+/// 音を作る。抜き出しはまれに種によって音が壊れるので、そのときは種を変えて数回やり直す。
+fn synth_sound(engine: &Engine, reqs: &[Request], src: Source, rf: Source, cancel: &AtomicBool) -> Result<Vec<Rendered>> {
+    let mut made = engine.synth(reqs, src, rf, cancel)?;
+    for (r, m) in reqs.iter().zip(&mut made) {
+        if !matches!(r.task_type.as_str(), "extract" | "lego" | "complete") {
+            continue;
+        }
+        for k in 1..=3 {
+            if !broken(&m.pcm) {
+                break;
+            }
+            engine.note(&format!("音が壊れていたので、種を変えてやり直します({k} 回目)"));
+            let ask = Request { seed: (r.seed + k * 7919) & 0xffff_ffff, ..r.clone() };
+            *m = engine.synth(&[ask], src, rf, cancel)?.remove(0);
+        }
+        if broken(&m.pcm) {
+            bail!("うまく取り出せませんでした。別の seed や、別のモデルを試してください");
+        }
+    }
+    Ok(made)
 }
 
 fn think(engine: &Engine, job: &Job, reqs: Vec<Request>, cancel: &AtomicBool) -> Result<Vec<Request>> {
@@ -185,7 +248,7 @@ fn finish(engine: &Engine, job: &Job, r: &Request, m: Rendered, cancel: &AtomicB
             seed: r.seed,
             ..Default::default()
         };
-        let v = engine.synth(&[ask], Source::Latent(&latent), Source::None, cancel)?.remove(0);
+        let v = synth_sound(engine, &[ask], Source::Latent(&latent), Source::None, cancel)?.remove(0);
         (pcm, latent) = (v.pcm, v.latent);
     }
     pcm = polish(&pcm, &job.finish);
@@ -311,7 +374,7 @@ pub fn transcribe(engine: &Engine, lib: &Library, song: &mut Song, models: &Requ
 /// できた曲を一覧へ保存する。
 pub fn store(lib: &Library, job: &Job, index: usize, out: Output, took: f32) -> Result<Song> {
     let r = &out.request;
-    let base = if job.title.trim().is_empty() { auto_title(&r.caption, &r.lyrics) } else { job.title.trim().to_string() };
+    let base = if job.title.trim().is_empty() { auto_title(if job.request.caption.is_empty() { &r.caption } else { &job.request.caption }, &r.lyrics) } else { job.title.trim().to_string() };
     let title = if job.seeds.len() > 1 { format!("{base} #{}", index + 1) } else { base };
     let mut models = vec![r.synth_model.clone()];
     if job.think && lm_applies(&r.task_type) {
@@ -326,6 +389,7 @@ pub fn store(lib: &Library, job: &Job, index: usize, out: Output, took: f32) -> 
         score: out.score,
         models,
         took,
+        prompt: job.request.caption.clone(),
         request: out.request,
         ..Default::default()
     };

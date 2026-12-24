@@ -14,6 +14,7 @@ pub mod player;
 pub mod request;
 pub mod settings;
 pub mod train;
+pub mod writer;
 
 use std::process::Command;
 

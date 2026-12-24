@@ -203,7 +203,8 @@ impl Default for Advanced {
             think_each: true,
             lm_chunk: 8.0,
             cot_metas: true,
-            cot_caption: true,
+            // LM が書き換えると頼んだ内容から離れやすいので、使うかは選んでもらう
+            cot_caption: false,
             cot_language: true,
             lm_temperature: 0.85,
             lm_cfg: 2.0,
@@ -362,10 +363,11 @@ impl Models {
             Role::Base => models::is_base(n),
             _ => true,
         };
+        let xl_base = |n: &str| role == Role::Base && n.contains("-xl-");
         let limit = (self.tier.min_gb.max(4.0) * 0.8 * (1u64 << 30) as f32) as u64;
         let mut v: Vec<&Local> = self.local.iter().filter(|m| m.kind == role.kind() && like(&m.name)).collect();
         // VRAM に収まる中で一番大きいもの。どれも大きすぎるなら一番小さいもの
-        v.sort_by_key(|m| if m.size <= limit { (0, u64::MAX - m.size) } else { (1, m.size) });
+        v.sort_by_key(|m| if m.size <= limit { (xl_base(&m.name) as u8, u64::MAX - m.size) } else { (2, m.size) });
         match v.first() {
             Some(m) => Ok(m.name.clone()),
             None => bail!("モデル {want} がありません。設定の「モデル」から入れてください"),
@@ -528,6 +530,24 @@ impl Form {
             r.dcw_mode = dcw.into();
             r.dcw_scaler = if a.dcw == "auto" { 0.05 } else { a.dcw_low };
             r.dcw_high_scaler = if a.dcw == "auto" { 0.02 } else { a.dcw_high };
+        }
+        Ok(r)
+    }
+
+    /// 作詞や説明の書き直しを LM に頼む依頼。mode は inspire(下書き)か format(整える)。
+    pub fn assist(&self, m: &Models, mode: &str) -> Result<Request> {
+        let mut r = self.base_request(m)?;
+        r.lyrics = self.own_lyrics();
+        r.duration = self.duration;
+        r.lm_model = self.lm(m)?;
+        r.lm_mode = mode.into();
+        r.caption = self.caption.trim().to_string();
+        r.audio_codes = String::new();
+        if r.vocal_language.is_empty() {
+            r.vocal_language = guess_language(&format!("{}{}", self.lyrics, if mode == "inspire" { &self.caption } else { "" })).into();
+        }
+        if r.caption.is_empty() && r.lyrics.is_empty() {
+            bail!("先に、どんな曲にするかを書いてください");
         }
         Ok(r)
     }
@@ -746,6 +766,7 @@ impl Form {
             score: set.auto_score,
             score_scale: set.score_scale,
             vocals_only,
+            writer: set.translate.then(|| m.pick(Role::Text).ok()).flatten(),
         };
         let base = src.map(|s| Doc::new(&s.input.pcm, s.lines.clone(), s.sections.clone()));
         Ok(Plan { job, splice, base })

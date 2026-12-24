@@ -2,27 +2,23 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod assets;
+mod editor;
 mod ime;
 mod lang;
+mod list;
+mod maker;
+mod settings_view;
+mod shell;
 mod studio;
 mod theme;
+mod train_view;
+mod transport;
 mod ui;
 
-use gpui::{prelude::*, *};
+use gpui::*;
 use gpui_component::Root;
 use kanadeic_core::settings::Settings;
-use studio::Studio;
-
-struct Shell {
-    studio: Entity<Studio>,
-}
-
-impl Render for Shell {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let n = self.studio.read(cx).songs.len();
-        div().size_full().bg(theme::panel()).text_color(theme::ink()).child(ui::hint(format!("{n}")))
-    }
-}
+use shell::Shell;
 
 fn main() {
     let settings = Settings::load();
@@ -44,8 +40,7 @@ fn main() {
             ..Default::default()
         };
         cx.open_window(options, |window, cx| {
-            let studio = cx.new(|cx| Studio::new(settings, cx));
-            let view = cx.new(|_| Shell { studio });
+            let view = cx.new(|cx| Shell::new(settings, window, cx));
             cx.new(|cx| Root::new(view, window, cx))
         })
         .detach_and_log_err(cx);

@@ -99,17 +99,20 @@ impl Tier {
         match role {
             Role::Turbo => self.dit("turbo"),
             Role::Sft => self.dit("sft"),
-            Role::Base => self.dit("base"),
+            // XL 版の base は、パートの抜き出しで音が壊れることが多い(量子化なしでも同じ)。
+            // 2B 版は安定しているので、大きな GPU でもこちらを使う
+            Role::Base => format!("acestep-v15-base-{}.gguf", if self.xl { "Q8_0" } else { self.dit_quant }),
             Role::Lm => format!("acestep-5Hz-lm-{}.gguf", self.lm),
             Role::LmFast => format!("acestep-5Hz-lm-{}.gguf", self.lm_fast),
             Role::TextEnc => "Qwen3-Embedding-0.6B-Q8_0.gguf".into(),
             Role::Vae => "vae-BF16.gguf".into(),
+            Role::Text => "Qwen3-4B-Q4_K_M.gguf".into(),
         }
     }
 
     /// これだけあれば曲を作れる組。
     pub fn required(&self) -> Vec<String> {
-        let mut v: Vec<String> = [Role::Vae, Role::TextEnc, Role::Turbo, Role::Lm].iter().map(|r| self.file(*r)).collect();
+        let mut v: Vec<String> = [Role::Vae, Role::TextEnc, Role::Turbo, Role::Lm, Role::Text].iter().map(|r| self.file(*r)).collect();
         v.dedup();
         v
     }
@@ -130,6 +133,7 @@ pub enum Role {
     LmFast,
     TextEnc,
     Vae,
+    Text,
 }
 
 impl Role {
@@ -139,6 +143,7 @@ impl Role {
             Role::Lm | Role::LmFast => Kind::Lm,
             Role::TextEnc => Kind::TextEnc,
             Role::Vae => Kind::Vae,
+            Role::Text => Kind::Text,
         }
     }
 }

@@ -37,6 +37,8 @@ pub struct Song {
     /// 音を書き換えた(latent とは一致しない)
     pub edited: bool,
     pub note: String,
+    /// 利用者が書いた説明(英語に直す前のもの)
+    pub prompt: String,
     /// 使ったモデルの記録
     pub models: Vec<String>,
     /// かかった秒数
@@ -61,6 +63,7 @@ impl Default for Song {
             score: None,
             edited: false,
             note: String::new(),
+            prompt: String::new(),
             models: vec![],
             took: 0.0,
             wave: vec![],

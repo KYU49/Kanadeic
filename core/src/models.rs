@@ -8,6 +8,8 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 const REPO: &str = "https://huggingface.co/Serveurperso/ACE-Step-1.5-GGUF/resolve/main/";
+/// 翻訳と作詞に使う Qwen3(Apache 2.0)の配布元
+const REPO_TEXT: &str = "https://huggingface.co/Qwen/Qwen3-4B-GGUF/resolve/main/";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -15,6 +17,8 @@ pub enum Kind {
     Lm,
     TextEnc,
     Vae,
+    /// 翻訳と作詞に使う、ふつうの言語モデル
+    Text,
 }
 
 #[derive(Clone, Debug)]
@@ -46,6 +50,8 @@ pub fn kind_of(name: &str) -> Option<Kind> {
         Some(Kind::Vae)
     } else if n.contains("embedding") {
         Some(Kind::TextEnc)
+    } else if n.starts_with("qwen3-") {
+        Some(Kind::Text)
     } else if n.contains("-lm-") {
         Some(Kind::Lm)
     } else {
@@ -140,7 +146,7 @@ pub fn download(entry: &Entry, dir: &Path, cancel: &AtomicBool, mut progress: im
 }
 
 fn fetch(e: &Entry, part: &Path, have: u64, cancel: &AtomicBool, progress: &mut impl FnMut(u64, u64)) -> Result<()> {
-    let mut req = ureq::get(format!("{REPO}{}", e.name));
+    let mut req = ureq::get(format!("{}{}", if kind_of(&e.name) == Some(Kind::Text) { REPO_TEXT } else { REPO }, e.name));
     if have > 0 {
         req = req.header("Range", format!("bytes={have}-"));
     }

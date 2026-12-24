@@ -109,6 +109,11 @@ pub fn apply(dark: bool, language: &str, cx: &mut App) {
     t.selection = accent().opacity(0.28);
     t.popover = raised();
     t.popover_foreground = ink();
+    t.tokens.primary = accent().into();
+    t.tokens.slider_bar = accent().into();
+    t.tokens.slider_thumb = raised().into();
+    t.tokens.switch = two(0xc3ccc9, 0x4a5458).into();
+    t.tokens.switch_thumb = white().into();
     t.slider_bar = accent();
     t.slider_thumb = raised();
     t.switch = line();

@@ -1,0 +1,1269 @@
+//! 1 曲を開いて直す画面。波形、区間と歌詞の帯、編集の道具、曲の情報。
+
+use crate::lang::{tr, trf};
+use crate::maker::Live;
+use crate::studio::{Event, Studio};
+use crate::ui::{self, Kind, Num, NumSpec, spec};
+use crate::theme;
+use gpui::{prelude::*, *};
+use gpui_component::{input::{InputEvent, InputState}, scroll::ScrollableElement};
+use kanadeic_core::edit::{Curve, Doc, History, Range, samples};
+use kanadeic_core::form::{Splice, Task};
+use kanadeic_core::generate::{self, Output};
+use kanadeic_core::library::Song;
+use kanadeic_core::pcm::{Pcm, Peaks, RATE};
+use kanadeic_core::request::Request;
+use kanadeic_core::{align, export};
+use std::cell::Cell;
+use std::collections::HashMap;
+use std::rc::Rc;
+use std::sync::Arc;
+
+pub enum EditorEvent {
+    /// 曲の状態か選択範囲が変わった
+    Live(Option<Box<Live>>),
+    Begin(Task, String),
+    Reference(String),
+    Restore(String),
+    Close,
+}
+
+impl EventEmitter<EditorEvent> for Editor {}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Tool {
+    Gain,
+    Fade,
+    Tone,
+    Stretch,
+    Silence,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Drag {
+    /// 新しく選ぶ(始めた位置)
+    Select(usize),
+    /// 端を動かす(動かない方の端)
+    Edge(usize),
+    Overview,
+}
+
+struct Open {
+    song: Song,
+    hist: History,
+    pcm: Pcm,
+    peaks: Arc<Peaks>,
+    /// 履歴の中での今の位置と、保存した位置
+    depth: usize,
+    saved: Option<usize>,
+}
+
+impl Open {
+    fn clean(&self) -> bool {
+        self.saved == Some(self.depth)
+    }
+
+    fn request(&self) -> Request {
+        let mut r = self.song.request.clone();
+        let d = &self.hist.now;
+        if !self.clean() && !d.lines.is_empty() {
+            r.lyrics = generate::lyrics_text(&d.lines, &d.sections);
+        }
+        r.duration = d.seconds();
+        r
+    }
+}
+
+pub struct Editor {
+    studio: Entity<Studio>,
+    open: Option<Open>,
+    loading: Option<String>,
+    seq: u64,
+    /// 見えている範囲(サンプル)
+    view: (f64, f64),
+    sel: Option<Range>,
+    drag: Option<Drag>,
+    clip: Option<Doc>,
+    repeat: bool,
+    busy: bool,
+    tool: Option<Tool>,
+    curve: Curve,
+    nums: HashMap<&'static str, Entity<Num>>,
+    note: Entity<InputState>,
+    note_sync: bool,
+    wave: Rc<Cell<Bounds<Pixels>>>,
+    mini: Rc<Cell<Bounds<Pixels>>>,
+    menu: Option<Point<Pixels>>,
+    _subs: Vec<Subscription>,
+}
+
+const NUMS: &[(&str, NumSpec, f32)] = &[
+    ("gain", spec("音量", (-24., 24.), 0.5).unit("dB"), 3.),
+    ("fade", spec("長さ", (0.1, 20.), 0.1).unit("秒"), 3.),
+    ("bass", spec("低音", (-12., 12.), 0.5).unit("dB"), 0.),
+    ("treble", spec("高音", (-12., 12.), 0.5).unit("dB"), 0.),
+    ("tempo", spec("速さ", (0.5, 2.), 0.01).unit("倍"), 1.),
+    ("pitch", spec("音の高さ", (-12., 12.), 1.).unit("半音"), 0.),
+    ("silence", spec("長さ", (0.1, 20.), 0.1).unit("秒"), 1.),
+];
+
+fn secs(n: usize) -> f32 {
+    n as f32 / RATE as f32
+}
+
+impl Editor {
+    pub fn new(studio: Entity<Studio>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut nums = HashMap::new();
+        for (key, s, v) in NUMS {
+            let s = NumSpec { label: s.label, unit: s.unit, zero: s.zero, range: s.range, step: s.step };
+            nums.insert(*key, cx.new(|cx| Num::new(s, *v, window, cx)));
+        }
+        let note = cx.new(|cx| InputState::new(window, cx).placeholder(tr("ひとことメモ")));
+        let _subs = vec![
+            cx.observe(&studio, |this: &mut Self, _, cx| {
+                this.follow(cx);
+                cx.notify();
+            }),
+            cx.subscribe(&studio, |this: &mut Self, _, e: &Event, cx| match e {
+                Event::Changed(id) => this.refresh(id, cx),
+                Event::Edit { song, out, splice, base_len } => this.receive(song, out, *splice, *base_len, cx),
+                _ => {}
+            }),
+            cx.subscribe(&note, |this: &mut Self, i, e: &InputEvent, cx| {
+                if matches!(e, InputEvent::Blur | InputEvent::PressEnter { .. }) {
+                    let t = i.read(cx).value().to_string();
+                    if let Some(o) = this.open.as_ref().filter(|o| o.song.note != t) {
+                        let id = o.song.id.clone();
+                        this.studio.update(cx, |s, cx| s.update_song(&id, |s| s.note = t, cx));
+                    }
+                }
+            }),
+        ];
+        Self {
+            studio,
+            open: None,
+            loading: None,
+            seq: 0,
+            view: (0., 1.),
+            sel: None,
+            drag: None,
+            clip: None,
+            repeat: false,
+            busy: false,
+            tool: None,
+            curve: Curve::Smooth,
+            nums,
+            note,
+            note_sync: false,
+            wave: Default::default(),
+            mini: Default::default(),
+            menu: None,
+            _subs,
+        }
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.open.is_some() || self.loading.is_some()
+    }
+
+    pub fn dirty(&self) -> bool {
+        self.open.as_ref().is_some_and(|o| !o.clean())
+    }
+
+    pub fn open(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.open.as_ref().is_some_and(|o| o.song.id == id) {
+            return;
+        }
+        // 直しかけの曲から移るときは、失わないように保存しておく
+        if self.dirty() {
+            self.save(cx);
+        }
+        let Some(song) = self.studio.read(cx).song(id).cloned() else { return };
+        self.seq += 1;
+        let seq = self.seq;
+        self.loading = Some(song.title.clone());
+        let lib = self.studio.read(cx).library();
+        let work = cx.background_spawn(async move {
+            let pcm = lib.load_audio(&song.id)?;
+            let peaks = Peaks::new(&pcm.0);
+            anyhow::Ok((song, pcm, peaks))
+        });
+        cx.spawn(async move |this, cx| {
+            let r = work.await;
+            this.update(cx, |this, cx| {
+                if this.seq != seq {
+                    return;
+                }
+                this.loading = None;
+                match r {
+                    Ok((song, pcm, peaks)) => {
+                        let doc = Doc::new(&pcm, song.lines.clone(), song.sections.clone());
+                        this.view = (0., doc.len().max(1) as f64);
+                        this.sel = None;
+                        this.tool = None;
+                        this.note_sync = true;
+                        let id = song.id.clone();
+                        this.studio.update(cx, |s, _| s.load_deck(&id, pcm.clone(), true));
+                        this.open = Some(Open { song, hist: History::new(doc), pcm, peaks: Arc::new(peaks), depth: 0, saved: Some(0) });
+                        this.apply_repeat(cx);
+                        this.tell(cx);
+                    }
+                    Err(e) => {
+                        this.studio.update(cx, |s, _| s.say_error(format!("{e:#}")));
+                        cx.emit(EditorEvent::Close);
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub fn close(&mut self, cx: &mut Context<Self>) {
+        if self.dirty() {
+            self.save(cx);
+        }
+        self.seq += 1;
+        self.open = None;
+        self.loading = None;
+        self.sel = None;
+        self.studio.update(cx, |s, _| s.player.set_repeat(None));
+        cx.emit(EditorEvent::Live(None));
+        cx.notify();
+    }
+
+    /// 題名や歌詞の位置が外で変わったら取り込む。
+    fn refresh(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(s) = self.studio.read(cx).song(id).cloned() else { return };
+        let Some(o) = self.open.as_mut().filter(|o| o.song.id == id) else { return };
+        if o.clean() {
+            o.hist.now.lines = s.lines.clone();
+            o.hist.now.sections = s.sections.clone();
+        }
+        o.song = s;
+        self.tell(cx);
+        cx.notify();
+    }
+
+    fn tell(&mut self, cx: &mut Context<Self>) {
+        let live = self.open.as_ref().map(|o| {
+            Box::new(Live {
+                id: o.song.id.clone(),
+                doc: o.hist.now.clone(),
+                request: o.request(),
+                clean: o.clean(),
+                range: self.sel.as_ref().map(|r| (secs(r.start), secs(r.end))),
+            })
+        });
+        cx.emit(EditorEvent::Live(live));
+    }
+
+    fn mine(&self, cx: &App) -> bool {
+        self.open.as_ref().is_some_and(|o| self.studio.read(cx).deck.as_deref() == Some(&o.song.id))
+    }
+
+    /// 再生位置が見えている範囲から出たら、表示を送る。
+    fn follow(&mut self, cx: &mut Context<Self>) {
+        if self.drag.is_some() || !self.mine(cx) {
+            return;
+        }
+        let (playing, p) = {
+            let s = self.studio.read(cx);
+            (s.player.playing(), s.player.position() as f64)
+        };
+        let w = self.view.1 - self.view.0;
+        if playing && (p < self.view.0 || p > self.view.1) {
+            self.set_view(p - w * 0.05, w);
+        }
+    }
+
+    fn len(&self) -> usize {
+        self.open.as_ref().map_or(0, |o| o.hist.now.len())
+    }
+
+    fn set_view(&mut self, start: f64, width: f64) {
+        let len = self.len().max(1) as f64;
+        let w = width.clamp((RATE as f64 * 0.02).min(len), len);
+        let a = start.clamp(0.0, len - w);
+        self.view = (a, a + w);
+    }
+
+    fn zoom(&mut self, by: f64, at: f64, cx: &mut Context<Self>) {
+        let w = (self.view.1 - self.view.0) * by;
+        let r = (at - self.view.0) / (self.view.1 - self.view.0);
+        self.set_view(at - w * r, w);
+        cx.notify();
+    }
+
+    fn zoom_center(&mut self, by: f64, cx: &mut Context<Self>) {
+        let p = self.studio.read(cx).player.position() as f64;
+        let at = if p > self.view.0 && p < self.view.1 { p } else { (self.view.0 + self.view.1) / 2. };
+        self.zoom(by, at, cx);
+    }
+
+    fn at(&self, x: Pixels) -> usize {
+        let b = self.wave.get();
+        let r = f64::from((x - b.left()) / b.size.width.max(px(1.)));
+        (self.view.0 + (self.view.1 - self.view.0) * r).clamp(0.0, self.len() as f64) as usize
+    }
+
+    fn select(&mut self, r: Option<Range>, cx: &mut Context<Self>) {
+        self.sel = r.filter(|r| r.len() > RATE as usize / 100);
+        self.apply_repeat(cx);
+        self.tell(cx);
+        cx.notify();
+    }
+
+    pub fn select_all(&mut self, cx: &mut Context<Self>) {
+        let n = self.len();
+        self.select(Some(0..n), cx);
+    }
+
+    fn apply_repeat(&mut self, cx: &mut Context<Self>) {
+        if !self.mine(cx) {
+            return;
+        }
+        let r = self.repeat.then(|| self.sel.clone().map_or((0, self.len()), |r| (r.start, r.end)));
+        self.studio.update(cx, |s, _| s.player.set_repeat(r));
+    }
+
+    pub fn toggle_repeat(&mut self, cx: &mut Context<Self>) {
+        self.repeat = !self.repeat;
+        self.apply_repeat(cx);
+        cx.notify();
+    }
+
+    /// 選んでいればそこだけ、いなければ今の位置から再生する。
+    pub fn play(&mut self, cx: &mut Context<Self>) {
+        let Some(o) = &self.open else { return };
+        if !self.mine(cx) {
+            let (id, pcm) = (o.song.id.clone(), o.pcm.clone());
+            self.studio.update(cx, |s, _| s.load_deck(&id, pcm, false));
+            self.apply_repeat(cx);
+        }
+        let (sel, repeat) = (self.sel.clone(), self.repeat);
+        self.studio.update(cx, |s, cx| {
+            match sel {
+                _ if s.player.playing() => s.player.pause(),
+                Some(r) if repeat => {
+                    s.player.seek(r.start);
+                    s.player.play();
+                }
+                Some(r) => s.player.play_range(r.start, r.end),
+                None => s.player.play(),
+            }
+            cx.notify();
+        });
+    }
+
+    pub fn seek(&mut self, to: usize, cx: &mut Context<Self>) {
+        if self.mine(cx) {
+            self.studio.update(cx, |s, cx| {
+                s.player.seek(to);
+                cx.notify();
+            });
+        }
+    }
+
+    pub fn seek_edge(&mut self, end: bool, cx: &mut Context<Self>) {
+        let to = if end { self.len() } else { 0 };
+        self.seek(to, cx);
+        let w = self.view.1 - self.view.0;
+        self.set_view(if end { to as f64 } else { 0. }, w);
+    }
+
+    /// 編集は重いことがあるので裏で計算し、終わったら履歴に積む。
+    fn edit(&mut self, sel: Option<Option<Range>>, f: impl FnOnce(&Doc) -> Doc + Send + 'static, cx: &mut Context<Self>) {
+        let Some(o) = self.open.as_ref().filter(|_| !self.busy) else { return };
+        let (doc, seq) = (o.hist.now.clone(), self.seq);
+        self.busy = true;
+        let work = cx.background_spawn(async move {
+            let d = f(&doc);
+            let pcm = d.render();
+            let peaks = Peaks::new(&pcm.0);
+            (d, pcm, peaks)
+        });
+        cx.spawn(async move |this, cx| {
+            let (d, pcm, peaks) = work.await;
+            this.update(cx, |this, cx| {
+                this.busy = false;
+                if this.seq != seq {
+                    return;
+                }
+                if d.is_empty() {
+                    this.studio.update(cx, |s, _| s.say_error(tr("曲が空になるので、やめました")));
+                    return cx.notify();
+                }
+                let Some(o) = &mut this.open else { return };
+                if o.saved.is_some_and(|s| s > o.depth) {
+                    o.saved = None;
+                }
+                o.hist.push(d);
+                o.depth += 1;
+                this.shown(pcm, Arc::new(peaks), sel, cx);
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn shown(&mut self, pcm: Pcm, peaks: Arc<Peaks>, sel: Option<Option<Range>>, cx: &mut Context<Self>) {
+        let whole = self.view.0 <= 0. && self.view.1 >= self.open.as_ref().map_or(0, |o| o.pcm.0.len()) as f64;
+        let Some(o) = &mut self.open else { return };
+        o.pcm = pcm.clone();
+        o.peaks = peaks;
+        let id = o.song.id.clone();
+        let n = self.len();
+        let (a, w) = if whole { (0., n as f64) } else { (self.view.0, self.view.1 - self.view.0) };
+        self.set_view(a, w);
+        if self.studio.read(cx).deck.as_deref().is_none_or(|d| d == id) {
+            self.studio.update(cx, |s, _| s.load_deck(&id, pcm, true));
+        }
+        let next = sel.unwrap_or_else(|| self.sel.clone()).map(|r| r.start.min(n)..r.end.min(n));
+        self.select(next, cx);
+    }
+
+    fn travel(&mut self, redo: bool, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        let Some(o) = &mut self.open else { return };
+        if !(if redo { o.hist.redo() } else { o.hist.undo() }) {
+            return;
+        }
+        o.depth = if redo { o.depth + 1 } else { o.depth.saturating_sub(1) };
+        let (doc, seq) = (o.hist.now.clone(), self.seq);
+        self.busy = true;
+        let work = cx.background_spawn(async move {
+            let pcm = doc.render();
+            let peaks = Peaks::new(&pcm.0);
+            (pcm, peaks)
+        });
+        cx.spawn(async move |this, cx| {
+            let (pcm, peaks) = work.await;
+            this.update(cx, |this, cx| {
+                this.busy = false;
+                if this.seq == seq {
+                    this.shown(pcm, Arc::new(peaks), None, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    pub fn undo(&mut self, cx: &mut Context<Self>) {
+        self.travel(false, cx);
+    }
+
+    pub fn redo(&mut self, cx: &mut Context<Self>) {
+        self.travel(true, cx);
+    }
+
+    fn need(&mut self, cx: &mut Context<Self>) -> Option<Range> {
+        if self.sel.is_none() && self.open.is_some() {
+            self.studio.update(cx, |s, cx| {
+                s.say(tr("先に、波形の上をドラッグして範囲を選んでください"));
+                cx.notify();
+            });
+        }
+        self.sel.clone()
+    }
+
+    fn range_or_all(&self) -> Range {
+        self.sel.clone().unwrap_or(0..self.len())
+    }
+
+    pub fn copy(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(r) = self.need(cx) else { return false };
+        self.clip = self.open.as_ref().map(|o| o.hist.now.copy(&r));
+        cx.notify();
+        true
+    }
+
+    pub fn cut(&mut self, cx: &mut Context<Self>) {
+        if self.copy(cx) {
+            self.delete(cx);
+        }
+    }
+
+    pub fn paste(&mut self, cx: &mut Context<Self>) {
+        let Some(c) = self.clip.clone() else { return };
+        let sel = self.sel.clone();
+        let at = sel.as_ref().map_or_else(|| self.studio.read(cx).player.position(), |r| r.start).min(self.len());
+        let n = c.len();
+        self.edit(
+            Some(Some(at..at + n)),
+            move |d| match sel {
+                Some(r) => d.delete(&r).insert(at, &c),
+                None => d.insert(at, &c),
+            },
+            cx,
+        );
+    }
+
+    pub fn delete(&mut self, cx: &mut Context<Self>) {
+        if let Some(r) = self.need(cx) {
+            self.edit(Some(None), move |d| d.delete(&r), cx);
+        }
+    }
+
+    /// 今の状態を保存する。元の音は残るので、いつでも戻せる。
+    pub fn save(&mut self, cx: &mut Context<Self>) {
+        let Some(o) = self.open.as_mut().filter(|o| !o.clean()) else { return };
+        let mut song = o.song.clone();
+        song.request = o.request();
+        song.lines = o.hist.now.lines.clone();
+        song.sections = o.hist.now.sections.clone();
+        o.song = song.clone();
+        o.saved = Some(o.depth);
+        let pcm = o.pcm.clone();
+        let lib = self.studio.read(cx).library();
+        let work = cx.background_spawn(async move { lib.overwrite(&mut song, &pcm).map(|_| song) });
+        let studio = self.studio.clone();
+        cx.spawn(async move |_, cx| {
+            let r = work.await;
+            studio.update(cx, |s, cx| {
+                match r {
+                    Ok(song) => {
+                        let id = song.id.clone();
+                        if let Some(o) = s.songs.iter_mut().find(|o| o.id == id) {
+                            *o = Song { title: o.title.clone(), favorite: o.favorite, note: o.note.clone(), ..song };
+                        }
+                        s.say(tr("保存しました"));
+                        cx.emit(Event::Changed(id));
+                    }
+                    Err(e) => s.say_error(trf("保存できません: {}", &[&format!("{e:#}")])),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        self.tell(cx);
+        cx.notify();
+    }
+
+    /// 編集する前の、作ったときの音に戻す。
+    fn restore_original(&mut self, cx: &mut Context<Self>) {
+        let Some(o) = &self.open else { return };
+        let mut song = o.song.clone();
+        let lib = self.studio.read(cx).library();
+        match lib.restore(&mut song) {
+            Ok(()) => {
+                let id = song.id.clone();
+                self.studio.update(cx, |s, _| {
+                    if let Some(o) = s.songs.iter_mut().find(|o| o.id == id) {
+                        *o = song;
+                    }
+                    s.say(tr("作ったときの音に戻しました"));
+                });
+                self.open = None;
+                self.open(&id, cx);
+            }
+            Err(e) => self.studio.update(cx, |s, _| s.say_error(format!("{e:#}"))),
+        }
+    }
+
+    /// いくつかの範囲を、それぞれ新しい曲として保存する。
+    fn to_songs(&mut self, parts: Vec<(Range, String)>, cx: &mut Context<Self>) {
+        let Some(o) = &self.open else { return };
+        let (doc, base, lib) = (o.hist.now.clone(), o.song.clone(), self.studio.read(cx).library());
+        let request = o.request();
+        let work = cx.background_spawn(async move {
+            parts
+                .into_iter()
+                .map(|(r, title)| {
+                    let d = doc.copy(&r);
+                    let mut request = request.clone();
+                    if !d.lines.is_empty() {
+                        request.lyrics = generate::lyrics_text(&d.lines, &d.sections);
+                    }
+                    request.duration = d.seconds();
+                    let s = Song { title, origin: "切り出し".into(), parent: Some(base.id.clone()), request, lines: d.lines.clone(), sections: d.sections.clone(), models: base.models.clone(), ..Default::default() };
+                    lib.add(s, &d.render(), None)
+                })
+                .collect::<anyhow::Result<Vec<_>>>()
+        });
+        let studio = self.studio.clone();
+        cx.spawn(async move |_, cx| {
+            let r = work.await;
+            studio.update(cx, |s, cx| {
+                match r {
+                    Ok(v) => {
+                        s.say(trf("新しい曲にしました({} 曲)", &[&v.len().to_string()]));
+                        for x in v {
+                            s.songs.insert(0, x);
+                        }
+                    }
+                    Err(e) => s.say_error(format!("{e:#}")),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn split(&mut self, cx: &mut Context<Self>) {
+        let at = self.studio.read(cx).player.position();
+        let n = self.len();
+        let Some(o) = &self.open else { return };
+        if at < RATE as usize / 10 || at + RATE as usize / 10 > n {
+            return self.studio.update(cx, |s, _| s.say(tr("分けたい位置をクリックしてから押してください")));
+        }
+        let t = o.song.title.clone();
+        self.to_songs(vec![(0..at, format!("{t} (1)")), (at..n, format!("{t} (2)"))], cx);
+    }
+
+    /// 作り直しの結果が届いた。開いたままならはめ込み、違っていたら新しい曲として残す。
+    fn receive(&mut self, id: &str, out: &Output, splice: Option<Splice>, base_len: usize, cx: &mut Context<Self>) {
+        let fits = !self.busy && self.open.as_ref().is_some_and(|o| o.song.id == id && o.hist.now.len() == base_len);
+        if !fits {
+            let title = self.studio.read(cx).song(id).map(|s| s.title.clone()).unwrap_or_default();
+            let song = Song { title: trf("{} (作り直し)", &[&title]).to_string(), origin: "一部を作り直す".into(), parent: Some(id.into()), request: out.request.clone(), lines: out.lines.clone(), sections: out.sections.clone(), ..Default::default() };
+            let r = self.studio.read(cx).library().add(song, &out.pcm, None);
+            return self.studio.update(cx, |s, _| match r {
+                Ok(x) => {
+                    s.songs.insert(0, x);
+                    s.say(tr("元の曲が変わっていたので、結果を新しい曲として保存しました"));
+                }
+                Err(e) => s.say_error(format!("{e:#}")),
+            });
+        }
+        let (pcm, lines, sections) = (out.pcm.clone(), out.lines.clone(), out.sections.clone());
+        let caption = out.request.caption.clone();
+        let sel = splice.map(|s| samples(s.start)..samples(s.end));
+        if let Some(o) = &mut self.open
+            && o.song.request.caption.is_empty()
+        {
+            o.song.request.caption = caption;
+        }
+        self.edit(
+            Some(sel),
+            move |d| {
+                let mut n = match splice {
+                    Some(s) => s.apply(d, &pcm),
+                    None => d.replace(&(0..d.len()), &pcm.0, 0.0),
+                };
+                if !lines.is_empty() {
+                    n.lines = lines;
+                    n.sections = sections;
+                }
+                n
+            },
+            cx,
+        );
+        self.studio.update(cx, |s, _| s.say(tr("曲に反映しました。元に戻すこともできます")));
+    }
+
+    fn apply_tool(&mut self, t: Tool, cx: &mut Context<Self>) {
+        let v = |k: &str| self.nums[k].read(cx).value;
+        let r = self.range_or_all();
+        match t {
+            Tool::Gain => {
+                let db = v("gain");
+                self.edit(None, move |d| d.gain(&r, db), cx)
+            }
+            Tool::Fade => {}
+            Tool::Tone => {
+                let (b, t) = (v("bass"), v("treble"));
+                self.edit(None, move |d| d.tone(&r, b, t), cx)
+            }
+            Tool::Stretch => {
+                let (t, p) = (v("tempo"), v("pitch"));
+                let sel = self.sel.clone().map(|r| r.start..r.start + (r.len() as f32 / t) as usize);
+                self.edit(Some(sel), move |d| d.stretch(&r, t, p), cx)
+            }
+            Tool::Silence => {
+                let n = samples(v("silence"));
+                let at = self.sel.as_ref().map_or_else(|| self.studio.read(cx).player.position(), |r| r.start).min(self.len());
+                self.edit(Some(Some(at..at + n)), move |d| d.insert_silence(at, n), cx)
+            }
+        }
+    }
+
+    fn fade(&mut self, fade_in: bool, cx: &mut Context<Self>) {
+        let (n, c) = (samples(self.nums["fade"].read(cx).value).min(self.len()), self.curve);
+        // 選んでいなければ、曲の頭か終わりに掛ける
+        let r = self.sel.clone().unwrap_or(if fade_in { 0..n } else { self.len() - n..self.len() });
+        self.edit(None, move |d| d.fade(&r, fade_in, c), cx);
+    }
+
+    fn mouse_down(&mut self, e: &MouseDownEvent, cx: &mut Context<Self>) {
+        let at = self.at(e.position.x);
+        if e.modifiers.shift
+            && let Some(r) = self.sel.clone()
+        {
+            let r = if at < (r.start + r.end) / 2 { at..r.end } else { r.start..at };
+            return self.select(Some(r), cx);
+        }
+        let near = (self.view.1 - self.view.0) / f64::from(f32::from(self.wave.get().size.width).max(1.)) * 6.;
+        self.drag = Some(match &self.sel {
+            Some(r) if (r.start as f64 - at as f64).abs() < near => Drag::Edge(r.end),
+            Some(r) if (r.end as f64 - at as f64).abs() < near => Drag::Edge(r.start),
+            _ => Drag::Select(at),
+        });
+    }
+
+    fn mouse_move(&mut self, e: &MouseMoveEvent, cx: &mut Context<Self>) {
+        if e.pressed_button != Some(MouseButton::Left) {
+            return;
+        }
+        match self.drag {
+            Some(Drag::Overview) => self.move_view(e.position.x, cx),
+            Some(Drag::Select(a) | Drag::Edge(a)) => {
+                let b = self.at(e.position.x);
+                self.sel = (a != b).then(|| a.min(b)..a.max(b));
+                cx.notify();
+            }
+            None => {}
+        }
+    }
+
+    fn mouse_up(&mut self, e: &MouseUpEvent, cx: &mut Context<Self>) {
+        match self.drag.take() {
+            Some(Drag::Select(a)) => {
+                let b = self.at(e.position.x);
+                let few = (self.view.1 - self.view.0) / f64::from(f32::from(self.wave.get().size.width).max(1.)) * 3.;
+                if (a as f64 - b as f64).abs() <= few {
+                    // ほとんど動かしていなければ、クリックとみなす
+                    self.select(None, cx);
+                    if !self.mine(cx)
+                        && let Some(o) = &self.open
+                    {
+                        let (id, pcm) = (o.song.id.clone(), o.pcm.clone());
+                        self.studio.update(cx, |s, _| s.load_deck(&id, pcm, false));
+                    }
+                    self.seek(a, cx);
+                } else {
+                    self.select(Some(a.min(b)..a.max(b)), cx);
+                }
+            }
+            Some(Drag::Edge(_)) => {
+                let r = self.sel.clone();
+                self.select(r, cx);
+            }
+            _ => {}
+        }
+    }
+
+    fn move_view(&mut self, x: Pixels, cx: &mut Context<Self>) {
+        let b = self.mini.get();
+        let r = f64::from((x - b.left()) / b.size.width.max(px(1.)));
+        let w = self.view.1 - self.view.0;
+        self.set_view(r * self.len() as f64 - w / 2., w);
+        cx.notify();
+    }
+
+    fn wheel(&mut self, e: &ScrollWheelEvent, cx: &mut Context<Self>) {
+        let d = e.delta.pixel_delta(px(20.));
+        let w = self.view.1 - self.view.0;
+        if e.modifiers.shift || d.x.abs() > d.y.abs() {
+            let by = if d.x.abs() > d.y.abs() { d.x } else { d.y };
+            self.set_view(self.view.0 - w * f64::from(f32::from(by)) / 600., w);
+            cx.notify();
+        } else {
+            let at = self.at(e.position.x) as f64;
+            self.zoom((-f64::from(f32::from(d.y)) / 250.).exp(), at, cx);
+        }
+    }
+
+    fn frac(&self, n: f64) -> f32 {
+        ((n - self.view.0) / (self.view.1 - self.view.0)) as f32
+    }
+
+    /// 帯の中の 1 区切り。見えていなければ None。
+    fn slot(&self, a: f32, b: f32) -> Option<Div> {
+        let (x, y) = (self.frac(a as f64 * RATE as f64).max(-0.01), self.frac(b as f64 * RATE as f64).min(1.01));
+        (y > 0. && x < 1. && y > x).then(|| div().absolute().top_0().h_full().left(relative(x)).w(relative(y - x)).overflow_hidden())
+    }
+
+    fn render_wave(&self, o: &Open, cx: &Context<Self>) -> Div {
+        let view = self.view;
+        let w = view.1 - view.0;
+        let head = if self.mine(cx) { self.studio.read(cx).player.position() } else { 0 };
+        let (peaks, cell, sel) = (o.peaks.clone(), self.wave.clone(), self.sel.clone());
+        // 目盛りの間隔は、10 個前後になるように選ぶ
+        let span = w / RATE as f64;
+        let step = [0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1., 2., 5., 10., 15., 30., 60., 120.].into_iter().find(|s| span / s <= 12.).unwrap_or(300.);
+        let first = (view.0 / RATE as f64 / step).ceil() as i64;
+        let ticks = (first..).map(|i| i as f64 * step).take_while(|t| t * (RATE as f64) < view.1).map(|t| {
+            let label = if step < 0.1 { format!("{:.2}", t) } else if step < 1. { ui::clock1(t as f32) } else { ui::clock(t as f32) };
+            div()
+                .absolute()
+                .top_0()
+                .h_full()
+                .left(relative(self.frac(t * RATE as f64)))
+                .pl(px(4.))
+                .border_l_1()
+                .border_color(theme::line())
+                .text_size(px(11.))
+                .text_color(theme::muted())
+                .child(label)
+        });
+        let sections = o.hist.now.sections.iter().enumerate().filter_map(|(i, s)| {
+            let c = theme::section(align::kind(&s.name));
+            let r = samples(s.start)..samples(s.end);
+            Some(
+                self.slot(s.start, s.end)?
+                    .id(("section", i))
+                    .border_l_1()
+                    .border_color(theme::panel())
+                    .bg(c)
+                    .px(px(6.))
+                    .flex()
+                    .items_center()
+                    .text_size(px(12.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme::white())
+                    .cursor_pointer()
+                    .child(div().truncate().child(tr(section_name(&s.name))))
+                    .on_click(cx.listener(move |this, _, _, cx| this.select(Some(r.clone()), cx))),
+            )
+        });
+        let tints = o.hist.now.sections.iter().filter_map(|s| Some(self.slot(s.start, s.end)?.bg(theme::section(align::kind(&s.name)).opacity(0.10))));
+        let t = secs(head);
+        let lines = o.hist.now.lines.iter().enumerate().filter_map(|(i, l)| {
+            let r = samples(l.start)..samples(l.end);
+            let now = t >= l.start && t < l.end;
+            Some(
+                self.slot(l.start, l.end)?
+                    .id(("lyric", i))
+                    .px(px(5.))
+                    .flex()
+                    .items_center()
+                    .border_l_1()
+                    .border_color(theme::line())
+                    .bg(if now { theme::picked() } else { theme::raised() })
+                    .text_size(px(12.))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(theme::hover()))
+                    .child(div().truncate().child(l.text.clone()))
+                    .on_click(cx.listener(move |this, _, _, cx| this.select(Some(r.clone()), cx))),
+            )
+        });
+        let row = |h: f32| div().relative().w_full().h(px(h)).flex_none().overflow_hidden();
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h(px(180.))
+            .mx(px(16.))
+            .rounded(px(8.))
+            .overflow_hidden()
+            .bg(theme::desk())
+            .child(row(20.).children(ticks))
+            .when(!o.hist.now.sections.is_empty(), |d| d.child(row(24.).children(sections)))
+            .child(
+                div()
+                    .id("wave")
+                    .relative()
+                    .flex_1()
+                    .min_h(px(90.))
+                    .cursor(CursorStyle::IBeam)
+                    .children(tints)
+                    .child(
+                        canvas(
+                            move |b, _, _| cell.set(b),
+                            move |b, _, window, _| {
+                                let n = f32::from(b.size.width).max(1.) as usize;
+                                let mid = b.center().y;
+                                let half = b.size.height / 2. - px(6.);
+                                if let Some(r) = &sel {
+                                    let x = |s: usize| b.left() + b.size.width * (((s as f64 - view.0) / w).clamp(0., 1.) as f32);
+                                    let (x0, x1) = (x(r.start), x(r.end));
+                                    window.paint_quad(fill(Bounds::from_corners(point(x0, b.top()), point(x1, b.bottom())), theme::accent().opacity(0.20)));
+                                    for x in [x0, x1] {
+                                        window.paint_quad(fill(Bounds::new(point(x - px(1.), b.top()), size(px(2.), b.size.height)), theme::accent()));
+                                    }
+                                }
+                                for i in 0..n {
+                                    let (s, e) = (view.0 + w * i as f64 / n as f64, view.0 + w * (i + 1) as f64 / n as f64);
+                                    let [lo, hi, rms] = peaks.range(s, e);
+                                    let x = b.left() + px(i as f32);
+                                    let mut bar = |lo: f32, hi: f32, c: Hsla| {
+                                        let top = mid - half * hi.clamp(-1., 1.);
+                                        let h = (half * (hi.clamp(-1., 1.) - lo.clamp(-1., 1.))).max(px(1.));
+                                        window.paint_quad(fill(Bounds::new(point(x, top), size(px(1.), h)), c));
+                                    };
+                                    bar(lo, hi, theme::accent().opacity(0.45));
+                                    bar(-rms, rms, theme::accent());
+                                }
+                                let h = (head as f64 - view.0) / w;
+                                if (0. ..=1.).contains(&h) {
+                                    let x = b.left() + b.size.width * h as f32;
+                                    window.paint_quad(fill(Bounds::new(point(x - px(1.), b.top()), size(px(2.), b.size.height)), theme::hot()));
+                                }
+                            },
+                        )
+                        .absolute()
+                        .size_full(),
+                    )
+                    .on_mouse_down(MouseButton::Left, cx.listener(|this, e: &MouseDownEvent, _, cx| this.mouse_down(e, cx)))
+                    .on_scroll_wheel(cx.listener(|this, e: &ScrollWheelEvent, _, cx| this.wheel(e, cx))),
+            )
+            .when(!o.hist.now.lines.is_empty(), |d| d.child(row(28.).children(lines)))
+    }
+
+    /// 曲全体の縮小図。枠が今見えている範囲。
+    fn render_overview(&self, o: &Open, cx: &Context<Self>) -> impl IntoElement {
+        let (peaks, cell, view, n) = (o.peaks.clone(), self.mini.clone(), self.view, self.len().max(1) as f64);
+        let head = if self.mine(cx) { self.studio.read(cx).player.position() as f64 / n } else { 0. };
+        div()
+            .id("overview")
+            .mx(px(16.))
+            .mt(px(6.))
+            .h(px(34.))
+            .flex_none()
+            .rounded(px(6.))
+            .overflow_hidden()
+            .bg(theme::desk())
+            .cursor_pointer()
+            .child(
+                canvas(
+                    move |b, _, _| cell.set(b),
+                    move |b, _, window, _| {
+                        let w = f32::from(b.size.width).max(1.) as usize;
+                        for i in (0..w).step_by(2) {
+                            let [lo, hi, _] = peaks.range(n * i as f64 / w as f64, n * (i + 2) as f64 / w as f64);
+                            let h = (b.size.height * ((hi - lo) / 2.).clamp(0.03, 1.)) * 0.8;
+                            window.paint_quad(fill(Bounds::new(point(b.left() + px(i as f32), b.center().y - h / 2.), size(px(1.), h)), theme::muted().opacity(0.6)));
+                        }
+                        let x = |v: f64| b.left() + b.size.width * (v / n) as f32;
+                        window.paint_quad(fill(Bounds::from_corners(point(x(view.0), b.top()), point(x(view.1), b.bottom())), theme::accent().opacity(0.16)));
+                        window.paint_quad(fill(Bounds::new(point(b.left() + b.size.width * head as f32, b.top()), size(px(1.5), b.size.height)), theme::hot()));
+                    },
+                )
+                .size_full(),
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, e: &MouseDownEvent, _, cx| {
+                    this.drag = Some(Drag::Overview);
+                    this.move_view(e.position.x, cx);
+                }),
+            )
+    }
+
+    fn render_tools(&self, o: &Open, cx: &Context<Self>) -> Div {
+        let has = self.sel.is_some();
+        let gap = || div().w(px(1.)).h(px(20.)).mx(px(4.)).flex_none().bg(theme::line());
+        let b = |id: &'static str, name: &str, tip: &str, on: bool, f: fn(&mut Self, &mut Context<Self>)| {
+            ui::enabled(ui::icon_button(id, name, tip), on).on_click(cx.listener(move |this, _, _, cx| f(this, cx)))
+        };
+        let t = |tool: Tool, id: &'static str, label: &str| {
+            ui::chip(id, label, self.tool == Some(tool)).on_click(cx.listener(move |this, _, _, cx| {
+                this.tool = (this.tool != Some(tool)).then_some(tool);
+                cx.notify();
+            }))
+        };
+        div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(3.))
+            .px(px(14.))
+            .py(px(8.))
+            .flex_none()
+            .child(b("undo", "undo-2", "元に戻す (Ctrl+Z)", o.hist.can_undo(), Self::undo))
+            .child(b("redo", "redo-2", "やり直す (Ctrl+Y)", o.hist.can_redo(), Self::redo))
+            .child(gap())
+            .child(
+                ui::tinted_button("repeat", "repeat", if self.repeat { theme::accent() } else { theme::muted() }, "選んだ範囲を繰り返す (L)")
+                    .when(self.repeat, |d| d.bg(theme::picked()))
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_repeat(cx))),
+            )
+            .child(b("cut", "scissors", "切り取る (Ctrl+X)", has, Self::cut))
+            .child(b("copy", "copy", "コピー (Ctrl+C)", has, |s, cx| {
+                s.copy(cx);
+            }))
+            .child(b("paste", "clipboard-paste", "貼り付ける (Ctrl+V)", self.clip.is_some(), Self::paste))
+            .child(b("remove", "trash", "範囲を削って詰める (Delete)", has, Self::delete))
+            .child(b("crop", "crop", "選んだ範囲だけ残す", has, |s, cx| {
+                if let Some(r) = s.need(cx) {
+                    s.edit(Some(None), move |d| d.crop(&r), cx);
+                }
+            }))
+            .child(b("mute", "volume-x", "範囲を無音にする", has, |s, cx| {
+                if let Some(r) = s.need(cx) {
+                    s.edit(None, move |d| d.silence(&r), cx);
+                }
+            }))
+            .child(b("reverse", "rewind", "範囲を逆再生にする", has, |s, cx| {
+                if let Some(r) = s.need(cx) {
+                    s.edit(None, move |d| d.reverse(&r), cx);
+                }
+            }))
+            .child(gap())
+            .child(t(Tool::Gain, "t-gain", "音量"))
+            .child(t(Tool::Fade, "t-fade", "フェード"))
+            .child(t(Tool::Tone, "t-tone", "音質"))
+            .child(t(Tool::Stretch, "t-stretch", "速さと高さ"))
+            .child(t(Tool::Silence, "t-silence", "無音を足す"))
+            .child(gap())
+            .child(b("split", "split", "今の位置で 2 曲に分ける", true, Self::split))
+            .child(b("clip-song", "file-music", "選んだ範囲を新しい曲にする", has, |s, cx| {
+                if let (Some(r), Some(o)) = (s.need(cx), &s.open) {
+                    let t = format!("{} {}-{}", o.song.title, ui::clock(secs(r.start)), ui::clock(secs(r.end)));
+                    s.to_songs(vec![(r, t)], cx);
+                }
+            }))
+            .child(div().flex_1())
+            .child(b("zoom-out", "zoom-out", "縮める", true, |s, cx| s.zoom_center(1.6, cx)))
+            .child(b("zoom-in", "zoom-in", "広げる", true, |s, cx| s.zoom_center(0.625, cx)))
+            .child(ui::button("fit", if has { "範囲に合わせる" } else { "全体を見る" }, Kind::Quiet).on_click(cx.listener(|s, _, _, cx| {
+                let r = s.range_or_all();
+                let full = s.view.0 <= r.start as f64 && s.view.1 - s.view.0 <= r.len() as f64 * 1.12;
+                if s.sel.is_some() && !full {
+                    s.set_view(r.start as f64 - r.len() as f64 * 0.05, r.len() as f64 * 1.1);
+                } else {
+                    s.set_view(0., s.len() as f64);
+                }
+                cx.notify();
+            })))
+    }
+
+    fn render_tool(&self, t: Tool, cx: &Context<Self>) -> Div {
+        let me = cx.entity().downgrade();
+        let n = |k: &str| div().w(px(300.)).child(self.nums[k].clone());
+        let row = div().flex().flex_wrap().items_center().gap(px(14.)).mx(px(16.)).mb(px(8.)).px(px(12.)).py(px(6.)).rounded(px(8.)).bg(theme::raised()).border_1().border_color(theme::line());
+        let whole = self.sel.is_none() && !matches!(t, Tool::Silence);
+        let row = match t {
+            Tool::Gain => row.child(n("gain")).child(ui::button("normalize-sel", "最大まで上げる", Kind::Outline).on_click(cx.listener(|s, _, _, cx| {
+                let r = s.range_or_all();
+                s.edit(None, move |d| d.normalize(&r, -1.0), cx);
+            }))),
+            Tool::Fade => {
+                return row
+                    .when(self.sel.is_none(), |d| d.child(n("fade")))
+                    .child(div().w(px(240.)).child(ui::segments("curve", &[(0, "直線"), (1, "なめらか"), (2, "急に")], self.curve as usize, move |v, _, cx| {
+                        me.update(cx, |s, cx| {
+                            s.curve = [Curve::Linear, Curve::Smooth, Curve::Exp][v];
+                            cx.notify();
+                        })
+                        .ok();
+                    })))
+                    .child(ui::button("fade-in", "だんだん大きく", Kind::Outline).on_click(cx.listener(|s, _, _, cx| s.fade(true, cx))))
+                    .child(ui::button("fade-out", "だんだん小さく", Kind::Outline).on_click(cx.listener(|s, _, _, cx| s.fade(false, cx))));
+            }
+            Tool::Tone => row.child(n("bass")).child(n("treble")),
+            Tool::Stretch => row.child(n("tempo")).child(n("pitch")),
+            Tool::Silence => row.child(n("silence")).child(ui::hint(tr("今の位置に入れます"))),
+        };
+        row.child(ui::button("apply-tool", if whole { "曲全体に掛ける" } else { "掛ける" }, Kind::Primary).on_click(cx.listener(move |s, _, _, cx| s.apply_tool(t, cx))))
+    }
+
+    fn render_ai(&self, o: &Open, cx: &Context<Self>) -> Div {
+        let id = o.song.id.clone();
+        let has = self.sel.is_some();
+        let list: &[(Task, &str)] = &[
+            (Task::Repaint, "この範囲を作り直す"),
+            (Task::Restyle, "雰囲気を変える"),
+            (Task::Extract, "パートを抜き出す"),
+            (Task::Extend, "続きを作る"),
+            (Task::Complete, "伴奏や歌を付ける"),
+            (Task::Cover, "カバーを作る"),
+        ];
+        div().flex().flex_wrap().items_center().gap(px(6.)).px(px(16.)).py(px(8.)).children(list.iter().enumerate().map(|(i, (t, label))| {
+            let (t, id) = (*t, id.clone());
+            ui::enabled(ui::chip(("ai", i), label, false), has || t != Task::Repaint).on_click(cx.listener(move |this, _, _, cx| {
+                if t == Task::Repaint && this.need(cx).is_none() {
+                    return;
+                }
+                cx.emit(EditorEvent::Begin(t, id.clone()))
+            }))
+        }))
+    }
+
+    fn render_info(&self, o: &Open, cx: &Context<Self>) -> Div {
+        let s = &o.song;
+        let r = &s.request;
+        let t = if self.mine(cx) { secs(self.studio.read(cx).player.position()) } else { -1. };
+        let d = &o.hist.now;
+        let fact = |label: &str, v: String| (!v.is_empty()).then(|| div().flex().gap(px(10.)).text_size(px(12.5)).child(div().w(px(76.)).flex_none().text_color(theme::muted()).child(tr(label))).child(div().flex_1().min_w_0().child(v)));
+        let timed = d.lines.iter().enumerate().map(|(i, l)| {
+            let (a, now) = (samples(l.start), t >= l.start && t < l.end);
+            div()
+                .id(("line", i))
+                .flex()
+                .gap(px(10.))
+                .px(px(6.))
+                .py(px(2.))
+                .rounded(px(4.))
+                .cursor_pointer()
+                .hover(|s| s.bg(theme::hover()))
+                .when(now, |d| d.bg(theme::picked()).font_weight(FontWeight::BOLD))
+                .child(div().w(px(44.)).flex_none().text_size(px(12.)).text_color(theme::muted()).child(ui::clock1(l.start)))
+                .child(div().flex_1().min_w_0().text_size(px(13.)).child(l.text.clone()))
+                .on_click(cx.listener(move |this, _, _, cx| this.seek(a, cx)))
+        });
+        let lyrics = div().flex_1().min_w_0().h_full().flex().flex_col().gap(px(6.)).child(ui::caption("歌詞")).child(
+            div().flex_1().min_h_0().child(div().size_full().overflow_y_scrollbar().child(if s.is_instrumental() {
+                ui::hint(tr("歌なしの曲です")).into_any_element()
+            } else if d.lines.is_empty() {
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .child(div().text_size(px(13.)).child(r.lyrics.clone()))
+                    .child(div().child(ui::button("find-lines", "歌詞の位置を調べる", Kind::Outline).on_click(cx.listener({
+                        let id = s.id.clone();
+                        move |this, _, _, cx| this.studio.update(cx, |st, cx| st.inspect(&id, cx))
+                    }))))
+                    .into_any_element()
+            } else {
+                div().flex().flex_col().children(timed).into_any_element()
+            })),
+        );
+        let score = s.score.as_ref().map(|c| {
+            let p = |v: Option<f32>| v.map_or("-".into(), |v| format!("{:.0}", v * 100.));
+            trf("{} 点(説明 {} / 歌詞 {} / 構成 {})", &[&p(Some(c.total)), &p(c.caption), &p(c.lyrics), &p(c.metadata)]).to_string()
+        });
+        let facts = div()
+            .w(px(380.))
+            .flex_none()
+            .h_full()
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .child(ui::caption("この曲について"))
+            .child(div().flex_1().min_h_0().child(div().size_full().overflow_y_scrollbar().child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(5.))
+                    .pr(px(10.))
+                    .child(ui::input(&self.note))
+                    .children(fact("雰囲気", if s.prompt.is_empty() { r.caption.clone() } else { s.prompt.clone() }))
+                    .children(fact("送った説明", if s.prompt.is_empty() || s.prompt == r.caption { String::new() } else { r.caption.clone() }))
+                    .children(fact("入れない", r.dit_negative_prompt.clone()))
+                    .children(fact("BPM・キー", [if r.bpm > 0 { r.bpm.to_string() } else { String::new() }, r.keyscale.clone(), if r.timesignature.is_empty() { String::new() } else { format!("{}/4", r.timesignature) }].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("・")))
+                    .children(fact("seed", if r.seed >= 0 { r.seed.to_string() } else { String::new() }))
+                    .children(fact("作った日", s.created.format("%Y/%m/%d %H:%M").to_string()))
+                    .children(fact("作り方", tr(&s.origin).to_string()))
+                    .children(fact("点数", score.unwrap_or_default()))
+                    .children(fact("モデル", r.synth_model.trim_end_matches(".gguf").to_string()))
+                    .children(fact("かかった", if s.took > 0. { trf("{} 秒", &[&format!("{:.1}", s.took)]).to_string() } else { String::new() })),
+            )));
+        div().flex().gap(px(20.)).h(px(220.)).flex_none().px(px(16.)).py(px(10.)).border_t_1().border_color(theme::line()).child(lyrics).child(facts)
+    }
+
+    fn render_header(&self, o: &Open, cx: &Context<Self>) -> Div {
+        let id = o.song.id.clone();
+        let (a, b) = (id.clone(), id.clone());
+        let clean = o.clean();
+        let sel = self.sel.as_ref().map(|r| format!("{} 〜 {}({} 秒)", ui::clock1(secs(r.start)), ui::clock1(secs(r.end)), format_args!("{:.1}", secs(r.len()))));
+        let original = self.studio.read(cx).library().has_original(&id);
+        div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .h(px(52.))
+            .px(px(12.))
+            .flex_none()
+            .child(ui::icon_button("back", "arrow-left", "一覧へ戻る (Esc)").on_click(cx.listener(|_, _, _, cx| cx.emit(EditorEvent::Close))))
+            .child(div().truncate().text_size(px(17.)).font_weight(FontWeight::BOLD).child(o.song.title.clone()))
+            .child(ui::hint(ui::clock1(o.hist.now.seconds())))
+            .when_some(sel, |d, s| d.child(div().px(px(8.)).py(px(2.)).rounded(px(4.)).bg(theme::picked()).text_size(px(12.5)).text_color(theme::accent()).child(s)))
+            .when(self.busy, |d| d.child(ui::hint(tr("計算中…"))))
+            .child(div().flex_1())
+            .child(ui::icon_button("ref", "music", "参考にする音に加える").on_click(cx.listener(move |_, _, _, cx| cx.emit(EditorEvent::Reference(a.clone())))))
+            .child(ui::icon_button("restore", "sliders-horizontal", "作り方を左の欄に戻す").on_click(cx.listener(move |_, _, _, cx| cx.emit(EditorEvent::Restore(b.clone())))))
+            .when(original, |d| d.child(ui::button("original", "作ったときに戻す", Kind::Quiet).on_click(cx.listener(|this, _, _, cx| this.restore_original(cx)))))
+            .child(ui::button("export", "書き出す", Kind::Outline).on_click(cx.listener(|this, e: &ClickEvent, _, cx| {
+                this.menu = Some(e.position());
+                cx.notify();
+            })))
+            .child(ui::plain_button(ui::button("save", if clean { "保存済み" } else { "保存" }, if clean { Kind::Outline } else { Kind::Primary }), !clean).on_click(cx.listener(|this, _, _, cx| this.save(cx))))
+    }
+
+    /// 今の状態(選んでいればその範囲)をファイルに書き出す。
+    fn export_now(&mut self, f: export::Format, cx: &mut Context<Self>) {
+        self.menu = None;
+        let Some(o) = &self.open else { return };
+        let d = match &self.sel {
+            Some(r) => o.hist.now.copy(r),
+            None => o.hist.now.clone(),
+        };
+        let mut song = o.song.clone();
+        song.request = o.request();
+        song.lines = d.lines.clone();
+        song.sections = d.sections.clone();
+        let name = format!("{}.{}", export::safe_name(&song.title), f.ext());
+        let rx = cx.prompt_for_new_path(&kanadeic_core::settings::home().join("Music"), Some(&name));
+        let engine = self.studio.read(cx).settings.find_engine();
+        let studio = self.studio.clone();
+        cx.spawn(async move |_, cx| {
+            let Ok(Ok(Some(path))) = rx.await else { return };
+            let r = cx
+                .background_executor()
+                .spawn(async move { export::export(&song, &d.render(), &path, &export::Options { format: f, rate: RATE, lrc: !song.lines.is_empty(), json: false }, engine.as_deref()).map(|_| path) })
+                .await;
+            studio.update(cx, |s, cx| {
+                match r {
+                    Ok(p) => s.say(trf("書き出しました: {}", &[&p.display().to_string()])),
+                    Err(e) => s.say_error(format!("{e:#}")),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+}
+
+/// 区間の名前を画面の言葉にする。知らないものはそのまま。
+fn section_name(name: &str) -> &str {
+    match align::kind(name) {
+        "intro" => "イントロ",
+        "verse" => "メロ",
+        "pre" => "サビ前",
+        "chorus" => "サビ",
+        "bridge" => "ブリッジ",
+        "inst" => "間奏",
+        "outro" => "アウトロ",
+        _ => name,
+    }
+}
+
+impl Render for Editor {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if std::mem::take(&mut self.note_sync) {
+            let t = self.open.as_ref().map(|o| o.song.note.clone()).unwrap_or_default();
+            self.note.update(cx, |n, cx| n.set_value(t, window, cx));
+        }
+        let base = div().size_full().flex().flex_col().bg(theme::panel());
+        let Some(o) = &self.open else {
+            return base.items_center().justify_center().child(ui::hint(trf("「{}」を読み込んでいます…", &[self.loading.as_deref().unwrap_or("")])));
+        };
+        let menu = self.menu.map(|at| {
+            ui::menu_at(
+                at,
+                ui::popup()
+                    .w(px(220.))
+                    .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                        this.menu = None;
+                        cx.notify();
+                    }))
+                    .child(ui::hint(tr(if self.sel.is_some() { "選んだ範囲だけを書き出します" } else { "曲全体を書き出します" })).p(px(6.)))
+                    .children(export::FORMATS.iter().enumerate().map(|(i, (name, f))| {
+                        let f = *f;
+                        ui::menu_item(("export-as", i), "file-music", name).on_click(cx.listener(move |this, _, _, cx| this.export_now(f, cx)))
+                    })),
+            )
+        });
+        base.on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| this.mouse_move(e, cx)))
+            .on_mouse_up(MouseButton::Left, cx.listener(|this, e: &MouseUpEvent, _, cx| this.mouse_up(e, cx)))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(|this, e: &MouseUpEvent, _, cx| this.mouse_up(e, cx)))
+            .child(self.render_header(o, cx))
+            .child(self.render_tools(o, cx))
+            .children(self.tool.map(|t| self.render_tool(t, cx)))
+            .child(self.render_wave(o, cx))
+            .child(self.render_overview(o, cx))
+            .child(self.render_ai(o, cx))
+            .child(self.render_info(o, cx))
+            .children(menu)
+    }
+}

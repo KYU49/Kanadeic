@@ -62,6 +62,7 @@ pub struct Attention {
     pub data: Vec<f32>,
 }
 
+#[derive(Clone, Copy)]
 pub enum Source<'a> {
     None,
     Pcm(&'a Pcm),
@@ -268,6 +269,14 @@ impl Engine {
         let out: Vec<Value> = serde_json::from_slice(&b)?;
         // エンジンは既定値と同じ項目を省いて返すので、元の要求へ上書きする
         out.into_iter().zip(reqs.iter().cycle()).map(|(v, base)| merge(base, v)).collect()
+    }
+
+    /// 公式の Qwen3 に、決まり(system)と文(user)を渡して書いてもらう。
+    pub fn chat(&self, model: &str, system: &str, user: &str, temperature: f32, seed: i64, cancel: &AtomicBool) -> Result<String> {
+        let r = Request { lm_mode: "chat".into(), lm_model: model.into(), caption: system.into(), lyrics: user.into(), lm_temperature: temperature, lm_top_p: 0.9, lm_seed: seed, ..Default::default() };
+        let (_, b) = self.job("/lm", "application/json", &serde_json::to_vec(&r)?, cancel)?;
+        let v: Value = serde_json::from_slice(&b)?;
+        Ok(v["text"].as_str().unwrap_or_default().to_string())
     }
 
     pub fn score(&self, req: &Request, cancel: &AtomicBool) -> Result<Value> {

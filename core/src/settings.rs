@@ -31,6 +31,8 @@ pub struct Settings {
     pub vae_model: String,
     /// GPU 階層の手動指定(空なら自動)
     pub tier: String,
+    /// 英語以外の説明を、英語に直してから渡す
+    pub translate: bool,
     pub auto_lrc: bool,
     pub auto_score: bool,
     pub score_scale: f32,
@@ -62,6 +64,7 @@ impl Default for Settings {
             lm_model: String::new(),
             vae_model: String::new(),
             tier: String::new(),
+            translate: true,
             auto_lrc: true,
             auto_score: false,
             score_scale: 0.5,

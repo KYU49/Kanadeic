@@ -11,9 +11,10 @@ use kanadeic_core::library::{Library, Song};
 use kanadeic_core::models::{self, Local};
 use kanadeic_core::pcm::Pcm;
 use kanadeic_core::player::Player;
-use kanadeic_core::request::Request;
+use kanadeic_core::request::{Request, random_seed};
 use kanadeic_core::settings::Settings;
 use kanadeic_core::train::{Sample, Trainer};
+use kanadeic_core::writer;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -30,7 +31,7 @@ pub enum Assist {
 
 pub enum Work {
     Make { plan: Box<Plan>, edit: Option<String> },
-    Assist { kind: Assist, req: Box<Request> },
+    Assist { kind: Assist, req: Box<Request>, writer: Option<String> },
     Inspect { song: Box<Song>, score: Option<f32> },
     Transcribe { song: Box<Song>, models: Box<Request> },
     Label { samples: Vec<(usize, Sample)>, models: Box<Request> },
@@ -554,7 +555,23 @@ fn run(engine: &Engine, lib: &Library, work: Work, tx: &Sender<Msg>, cancel: &At
                 Ok(())
             })
         }
-        Work::Assist { kind, req } => {
+        Work::Assist { kind, mut req, writer: Some(w) } => {
+            match kind {
+                Assist::Draft => {
+                    let idea = if req.caption.is_empty() { req.lyrics.clone() } else { req.caption.clone() };
+                    req.lyrics = writer::lyrics(engine, &w, &idea, &req.vocal_language, req.duration, random_seed(), cancel)?;
+                    let bpm = writer::to_prompt(engine, &w, &idea, cancel)?.1;
+                    if req.bpm == 0 {
+                        req.bpm = bpm;
+                    }
+                }
+                Assist::Caption => req.caption = writer::enrich(engine, &w, &req.caption, cancel)?,
+                Assist::Lyrics => req.lyrics = writer::arrange(engine, &w, &req.lyrics, cancel)?,
+            }
+            let _ = tx.send(Msg::Drafted(kind, req));
+            Ok(())
+        }
+        Work::Assist { kind, req, .. } => {
             let had = req.lyrics.clone();
             let mut r = engine.lm(&[*req], cancel)?.remove(0);
             // 整えるだけのつもりが歌詞を消されることがあるので、そのときは元に戻す
