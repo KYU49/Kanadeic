@@ -374,6 +374,22 @@ impl Models {
         }
     }
 
+    /// LoRA の大きさに合わせて、同じ系統の XL 版 / 2B 版に差し替える。
+    pub fn sized(&self, name: &str, xl: bool) -> Result<String> {
+        if name.contains("-xl-") == xl {
+            return Ok(name.to_string());
+        }
+        let want = if xl { name.replacen("acestep-v15-", "acestep-v15-xl-", 1) } else { name.replacen("-xl-", "-", 1) };
+        // 量子化の違いは問わない
+        let stem = |n: &str| n.split("-Q").next().unwrap_or(n).split("-BF16").next().unwrap_or(n).to_string();
+        let mut v: Vec<&Local> = self.local.iter().filter(|l| l.kind == models::Kind::Dit && stem(&l.name) == stem(&want)).collect();
+        v.sort_by_key(|l| (l.name != want, l.size));
+        match v.first() {
+            Some(l) => Ok(l.name.clone()),
+            None => bail!("この LoRA は大きさの違うモデル用です。設定の「モデル」から {want} を入れてください"),
+        }
+    }
+
     /// すぐに使えるか(役割に合うものが 1 つでもあるか)。
     pub fn has(&self, role: Role) -> bool {
         self.pick(role).is_ok()
@@ -439,6 +455,14 @@ impl Form {
 
     /// 実際に使うモデル名。
     pub fn model(&self, m: &Models) -> Result<String> {
+        let name = self.model_plain(m)?;
+        match crate::train::adapter_is_xl(&m.settings.adapters_dir, &self.adapter) {
+            Some(xl) if !self.adapter.is_empty() => m.sized(&name, xl),
+            _ => Ok(name),
+        }
+    }
+
+    fn model_plain(&self, m: &Models) -> Result<String> {
         if !self.adv.model.is_empty() && !(self.task.needs_base() && !models::is_base(&self.adv.model)) {
             return Ok(self.adv.model.clone());
         }
@@ -955,6 +979,16 @@ mod tests {
             lines: vec![l("a", 10.0), l("b", 20.0), l("c", 40.0)],
             sections: vec![s("Verse", 0.0, 38.0), s("Chorus", 38.0, 60.0)],
         }
+    }
+
+    #[test]
+    fn 大きさの違うモデルに差し替える() {
+        let mut m = models();
+        let l = |n: &str| Local { name: n.into(), ..m.local.iter().find(|l| l.kind == models::Kind::Dit).unwrap().clone() };
+        m.local = vec![l("acestep-v15-xl-turbo-Q8_0.gguf"), l("acestep-v15-turbo-Q6_K.gguf"), l("acestep-v15-base-Q8_0.gguf")];
+        assert_eq!(m.sized("acestep-v15-xl-turbo-Q8_0.gguf", true).unwrap(), "acestep-v15-xl-turbo-Q8_0.gguf");
+        assert_eq!(m.sized("acestep-v15-xl-turbo-Q8_0.gguf", false).unwrap(), "acestep-v15-turbo-Q6_K.gguf");
+        assert!(m.sized("acestep-v15-base-Q8_0.gguf", true).unwrap_err().to_string().contains("acestep-v15-xl-base-Q8_0.gguf"));
     }
 
     #[test]

@@ -23,6 +23,8 @@ struct Saved {
     data: Dataset,
     params: Params,
     reuse: bool,
+    /// 説明だけを付け、BPM・キー・拍子は付けない
+    skip_metas: bool,
 }
 
 pub struct TrainView {
@@ -285,12 +287,13 @@ impl TrainView {
         if samples.is_empty() {
             return;
         }
+        let metas = !self.s.skip_metas;
         let m = self.studio.read(cx).models();
         let r = (|| {
             anyhow::Ok(kanadeic_core::request::Request { synth_model: m.pick(Role::Turbo)?, lm_model: m.pick(Role::Lm)?, vae: m.pick(Role::Vae)?, ..Default::default() })
         })();
         match r {
-            Ok(req) => self.studio.update(cx, |s, cx| s.submit(tr("曲の説明を付ける"), Work::Label { samples, models: Box::new(req) }, cx)),
+            Ok(req) => self.studio.update(cx, |s, cx| s.submit(tr("曲の説明を付ける"), Work::Label { samples, models: Box::new(req), metas }, cx)),
             Err(e) => self.say(Err(e), cx),
         }
     }
@@ -418,6 +421,14 @@ impl TrainView {
                         .child(ui::button("relabel", "すべて付け直す", Kind::Quiet).on_click(cx.listener(|s, _, _, cx| s.label(true, cx))))
                         .child(ui::hint(trf("{} 曲のうち {} 曲に、まだ説明がありません", &[&d.samples.len().to_string(), &todo.to_string()]))),
                 )
+                .child(ui::toggle("skip-metas", "BPM・キー・拍子は付けない", self.s.skip_metas, cx.listener(|this, v: &bool, _, cx| {
+                    this.s.skip_metas = *v;
+                    this.touched(cx);
+                })))
+                .child(ui::toggle("all-inst", "すべて歌なしの曲", d.samples.iter().all(|s| s.is_instrumental), cx.listener(|this, v: &bool, _, cx| {
+                    this.s.data.samples.iter_mut().for_each(|s| s.is_instrumental = *v);
+                    this.touched(cx);
+                })))
             })
             .when(self.at.is_some(), |x| x.child(self.render_sample(cx)))
     }
@@ -425,6 +436,13 @@ impl TrainView {
     fn render_sample(&self, cx: &Context<Self>) -> Div {
         let inst = self.at.and_then(|i| self.s.data.samples.get(i)).is_some_and(|s| s.is_instrumental);
         let t = |k: &str| div().flex_1().child(ui::input(&self.inputs[k]));
+        // 0 = 全体の割合に従う、1 = 必ず説明、2 = 必ずジャンル
+        let prompt = match self.at.and_then(|i| self.s.data.samples.get(i)).and_then(|s| s.prompt_override.as_deref()) {
+            Some("caption") => 1,
+            Some("genre") => 2,
+            _ => 0,
+        };
+        let me = cx.entity().downgrade();
         let area = |k: &str| ime::field(&self.areas[k], Textarea::new(&self.areas[k]).small());
         div()
             .flex()
@@ -438,6 +456,15 @@ impl TrainView {
             .child(row("ジャンル").child(t("genre")))
             .child(row("BPM / キー / 拍子").child(t("bpm")).child(t("key")).child(t("time")))
             .child(row("言語").child(t("language")))
+            .child(row("学習に使う文").child(div().w(px(320.)).child(ui::segments("prompt", &[(0, "割合に従う"), (1, "説明"), (2, "ジャンル")], prompt, move |v, _, cx| {
+                me.update(cx, |this, cx| {
+                    if let Some(s) = this.at.and_then(|i| this.s.data.samples.get_mut(i)) {
+                        s.prompt_override = [None, Some("caption"), Some("genre")][v].map(Into::into);
+                    }
+                    this.touched(cx);
+                })
+                .ok();
+            }))))
             .child(ui::toggle("inst", "歌なしの曲", inst, cx.listener(|this, v: &bool, _, cx| {
                 if let Some(s) = this.at.and_then(|i| this.s.data.samples.get_mut(i)) {
                     s.is_instrumental = *v;
@@ -459,7 +486,7 @@ impl TrainView {
         section("2. 学習のしかた")
             .child(row("名前").child(div().w(px(260.)).child(ui::input(&self.inputs["name"]))))
             .child(row("合言葉").child(div().w(px(260.)).child(ui::input(&self.inputs["tag"]))).child(ui::hint(tr("作るときの説明に入れると、効きが強くなる言葉です"))))
-            .child(row("元にするモデル").child(div().w(px(160.)).child(self.picks["variant"].clone())))
+            .child(row("元にするモデル").child(div().w(px(160.)).child(self.picks["variant"].clone())).child(ui::hint(tr("作った LoRA は、同じ大きさ(XL か無印か)のモデルでだけ使えます"))))
             .child(row("種類").child(div().w(px(200.)).child(ui::segments("kind", &[(false, "LoRA"), (true, "LoKr")], p.lokr, move |v, _, cx| {
                 me.update(cx, |this, cx| {
                     this.s.params.lokr = v;

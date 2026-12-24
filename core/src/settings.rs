@@ -35,6 +35,10 @@ pub struct Settings {
     pub translate: bool,
     pub auto_lrc: bool,
     pub auto_score: bool,
+    /// 書き出しを 44.1 kHz にする(切なら作ったままの 48 kHz)
+    pub cd_rate: bool,
+    /// 書き出した音の隣に、作り方を JSON で添える
+    pub export_json: bool,
     pub score_scale: f32,
     /// 前回の生成フォーム
     pub form: serde_json::Value,
@@ -67,6 +71,8 @@ impl Default for Settings {
             translate: true,
             auto_lrc: true,
             auto_score: false,
+            cd_rate: false,
+            export_json: false,
             score_scale: 0.5,
             form: serde_json::Value::Null,
             train: serde_json::Value::Null,
@@ -88,6 +94,10 @@ pub fn config_dir() -> PathBuf {
 }
 
 impl Settings {
+    pub fn export_rate(&self) -> u32 {
+        if self.cd_rate { 44100 } else { crate::pcm::RATE }
+    }
+
     pub fn load() -> Self {
         let path = config_dir().join("settings.json");
         match std::fs::read(&path) {

@@ -4,7 +4,7 @@
 use crate::engine::Tied;
 use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -441,10 +441,11 @@ impl Trainer {
             unique_names(&mut data, &dir.join("audio"))?;
             data.save(&json)?;
             let common = |c: &mut std::process::Command| {
-                c.arg("train.py").args(["--plain", "--yes", "fixed", "--checkpoint-dir"]).arg(root.join("checkpoints"));
-                c.args(["--model-variant", &p.variant]).current_dir(&root);
+                // 公式の学習は、実行した場所より外のファイルを受け付けない決まりなので、この学習のフォルダで動かす
+                c.arg(root.join("train.py")).args(["--plain", "--yes", "fixed", "--checkpoint-dir"]).arg(root.join("checkpoints"));
+                c.args(["--model-variant", &p.variant]).current_dir(&dir);
             };
-            let ready = std::fs::read_dir(&tensors).into_iter().flatten().flatten().any(|e| e.path().extension().is_some_and(|x| x == "pt"));
+            let ready = std::fs::read_dir(&tensors).into_iter().flatten().flatten().any(|e| is_tensor(&e.path()));
             if !(reuse && ready) {
                 // 古いデータが混ざらないよう、自分で作った .pt だけを消してから作り直す
                 for e in std::fs::read_dir(&tensors).into_iter().flatten().flatten() {
@@ -531,6 +532,12 @@ fn read_line(s: &mut Status, l: &str) {
     }
 }
 
+/// 変換し終えた教材か。途中で止めると残る `.tmp.pt` は数えない。
+fn is_tensor(p: &Path) -> bool {
+    let n = p.file_name().unwrap_or_default().to_string_lossy();
+    n.ends_with(".pt") && !n.ends_with(".tmp.pt")
+}
+
 fn weights(dir: &Path) -> Option<PathBuf> {
     ["adapter_model.safetensors", "lokr_weights.safetensors"].iter().map(|f| dir.join(f)).find(|p| p.is_file())
 }
@@ -570,6 +577,44 @@ pub fn install(from: &Path, adapters: &Path, name: &str) -> Result<String> {
     Ok(id)
 }
 
+/// アダプターが XL 版(幅 2560)用か 2B 版(幅 2048)用か。読み取れなければ None。
+/// 大きさの違うモデルに付けると、何も起きないまま無視されてしまう。
+pub fn adapter_is_xl(dir: &Path, name: &str) -> Option<bool> {
+    static SEEN: Mutex<Vec<(PathBuf, Option<bool>)>> = Mutex::new(vec![]);
+    let p = dir.join(name);
+    let p = if p.is_dir() { p.join("adapter_model.safetensors") } else { p };
+    let mut seen = SEEN.lock().unwrap();
+    if let Some((_, v)) = seen.iter().find(|(q, _)| *q == p) {
+        return *v;
+    }
+    let v = output_width(&p).ok().map(|w| w > 2048);
+    seen.push((p, v));
+    v
+}
+
+/// safetensors の見出しから、o_proj の出力の幅を求める。
+fn output_width(p: &Path) -> Result<u64> {
+    let mut f = std::fs::File::open(p)?;
+    let mut n = [0u8; 8];
+    f.read_exact(&mut n)?;
+    let mut head = vec![];
+    f.take(u64::from_le_bytes(n).min(64 << 20)).read_to_end(&mut head)?;
+    let v: serde_json::Map<String, serde_json::Value> = serde_json::from_slice(&head)?;
+    let rows = |k: &str| v.get(k)?.get("shape")?.get(0)?.as_u64();
+    v.keys()
+        .filter(|k| k.contains("o_proj"))
+        .find_map(|k| {
+            if let Some(b) = k.strip_suffix(".lokr_w1").or_else(|| k.strip_suffix(".lokr_w1_a")) {
+                Some(rows(k)? * rows(&format!("{b}.lokr_w2")).or_else(|| rows(&format!("{b}.lokr_w2_a")))?)
+            } else if k.contains("lora_B") || k.contains("lora_up") {
+                rows(k)
+            } else {
+                None
+            }
+        })
+        .ok_or_else(|| anyhow!("幅を読み取れません"))
+}
+
 /// 生成で選べるアダプターの一覧(エンジンと同じ規則)。
 pub fn adapters(dir: &Path) -> Vec<String> {
     let mut v: Vec<String> = std::fs::read_dir(dir)
@@ -605,6 +650,18 @@ mod tests {
         assert_eq!((read(0), read(1), read(2)), ("1".into(), "2".into(), "3".into()));
         assert_ne!(d.samples[0].audio_path, d.samples[1].audio_path);
         assert!(d.samples[2].audio_path.contains("other.wav"));
+        // LoRA と LoKr の幅を読める
+        let file = |name: &str, head: &str| {
+            let mut b = (head.len() as u64).to_le_bytes().to_vec();
+            b.extend(head.as_bytes());
+            std::fs::write(t.join(name), b).unwrap();
+        };
+        file("a.safetensors", r#"{"m.o_proj.lora_A.weight":{"shape":[8,2560]},"m.o_proj.lora_B.weight":{"shape":[2560,8]}}"#);
+        file("b.safetensors", r#"{"x_o_proj.alpha":{"shape":[]},"x_o_proj.lokr_w1":{"shape":[32,32]},"x_o_proj.lokr_w2_a":{"shape":[64,8]}}"#);
+        assert_eq!(adapter_is_xl(&t, "a.safetensors"), Some(true));
+        assert_eq!(adapter_is_xl(&t, "b.safetensors"), Some(false));
+        assert_eq!(adapter_is_xl(&t, "none.safetensors"), None);
+        assert!(is_tensor(Path::new("a/song.pt")) && !is_tensor(Path::new("a/song.tmp.pt")));
         assert_eq!(plain("\u{1b}[1mあ\u{1b}[0mい"), "あい");
         let _ = std::fs::remove_dir_all(t);
     }

@@ -1193,13 +1193,14 @@ impl Editor {
         song.sections = d.sections.clone();
         let name = format!("{}.{}", export::safe_name(&song.title), f.ext());
         let rx = cx.prompt_for_new_path(&kanadeic_core::settings::home().join("Music"), Some(&name));
-        let engine = self.studio.read(cx).settings.find_engine();
+        let s = &self.studio.read(cx).settings;
+        let (engine, rate, json) = (s.find_engine(), s.export_rate(), s.export_json);
         let studio = self.studio.clone();
         cx.spawn(async move |_, cx| {
             let Ok(Ok(Some(path))) = rx.await else { return };
             let r = cx
                 .background_executor()
-                .spawn(async move { export::export(&song, &d.render(), &path, &export::Options { format: f, rate: RATE, lrc: !song.lines.is_empty(), json: false }, engine.as_deref()).map(|_| path) })
+                .spawn(async move { export::export(&song, &d.render(), &path, &export::Options { format: f, rate, lrc: !song.lines.is_empty(), json }, engine.as_deref()).map(|_| path) })
                 .await;
             studio.update(cx, |s, cx| {
                 match r {

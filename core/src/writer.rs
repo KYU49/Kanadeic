@@ -15,6 +15,8 @@ Keep every genre, instrument and mood the user names; never replace them with so
 Translate everything into English, even when the idea is only a list of words. Use the usual English or romanized names: 三味線 = shamisen, 和太鼓 = taiko drums, 尺八 = shakuhachi, 琴 = koto, 電波ソング = denpa song, アニソン = anime song, 歌謡曲 = kayokyoku, 演歌 = enka, バラード = ballad.
 Do not name artists. Do not mention lyrics or BPM numbers in the prompt.
 Then on a new line write "BPM: " and one number: the tempo the user gave, or a typical one for this genre.
+Typical tempos: techno 130, house 124, trance 138, drum and bass 174, dubstep 140, EDM 128, disco 118, punk 175, metal 150, rock 130, J-pop 125, anime song 150, city pop 108, funk 105, reggae 80, hip hop 90, trap 140, lo-fi 78, R&B 85, ballad 72, jazz 110, bossa nova 125, waltz 100, folk 100, chiptune 150, ambient 65.
+Do not call the song slow or fast unless the user says so.
 
 Example idea: 和太鼓と三味線の速い和風ロック、男性ボーカル
 Example answer:
@@ -99,11 +101,33 @@ pub fn lyrics(engine: &Engine, model: &str, idea: &str, lang: &str, seconds: f32
          - 題名、説明、記号、訳は書かない。歌詞だけを書く。"
     );
     let out = engine.chat(model, &system, &format!("曲の雰囲気: {idea}"), 0.8, seed, cancel)?;
-    let t = tidy(&out);
+    let mut t = tidy(&out);
+    if lang == "ja" {
+        t = japanese(&t);
+    }
     if t.lines().filter(|l| !l.is_empty() && !l.starts_with('[')).count() < 2 {
         bail!("歌詞をうまく書けませんでした。もう一度試してください");
     }
     Ok(t)
+}
+
+/// Qwen は日本語の中に中国の字体を混ぜることがあるので、日本の字体に直す。
+/// 日本語でも使う字(机・后・里など)は、間違えて変えないよう入れていない。
+fn japanese(s: &str) -> String {
+    const PAIRS: &str = "颜顔见見风風飞飛梦夢爱愛时時间間开開关関门門闻聞问問阳陽阴陰阶階际際陆陸队隊难難离離电電雾霧顺順须須频頻题題额額饮飲饭飯馆館马馬驰馳骑騎惊驚鱼魚鸟鳥鸣鳴龙竜齿歯这這进進远遠连連\
+迟遅边辺过過达達还還选選递逓遗遺邮郵钟鐘铃鈴银銀铁鉄锁鎖镜鏡长長红紅纪紀约約级級线線组組细細终終结結给給绝絶统統继継续続绿緑缘縁编編缓緩网網罗羅圣聖脑脳脸顔胜勝东東丝糸两両严厳\
+丧喪个個丰豊临臨为為丽麗举挙义義乐楽习習书書买買亲親亿億仅僅从従仓倉们達价価众衆优優伤傷伟偉传伝伦倫侧側侦偵儿児兴興养養军軍农農冲衝决決冻凍净浄凉涼减減凤鳳划画刘劉则則刚剛创創\
+别別剧劇剑剣剂剤劝勧办弁务務动動劳労势勢华華单単卖売卢盧卫衛厅庁历歴压圧厌厭县県发発变変叹嘆吓嚇员員响響哑唖唤喚团団园園围囲图図圆円场場坏壊块塊坚堅坛壇坟墳坠墜执執扩拡扫掃扬揚\
+抚撫护護报報拥擁择択挂掛挥揮损損换換头頭夺奪奋奮妆粧妇婦妈媽娱娯孙孫宁寧实実审審宪憲宫宮宽寛宾賓对対寻尋导導尘塵尝嘗层層岁歳岛島币幣师師带帯广広庆慶库庫应応庙廟张張弹弾强強归帰\
+录録彻徹忆憶忧憂怀懐态態总総恶悪恼悩悬懸悯憫惯慣愤憤愿願战戦户戸敌敵无無显顕晓暁暂暫术術杀殺杂雑权権极極构構枪槍树樹标標样様桥橋检検欢歓毁毀气気汉漢汤湯沟溝泪涙泽沢洁潔测測济済\
+浓濃润潤涩渋渐漸满満滚滾滨浜灭滅灵霊灾災炼煉烟煙烦煩烧焼热熱爷爺牺犠环環现現玛瑪珑瓏畅暢疗療疯瘋盐塩监監盖蓋盘盤础礎确確祸禍种種积積稳穏穷窮竞競笔筆笼籠签簽简簡类類粮糧紧緊纯純\
+纱紗纸紙纷紛织織绍紹经経绘絵绕繞络絡绪緒绮綺缝縫罚罰职職联連肃粛肤膚肿腫舰艦艺芸节節苍蒼苏蘇荡蕩荣栄药薬莲蓮获獲萤蛍营営萧蕭虑慮虽雖蚀蝕蜡蝋补補视視览覧觉覚计計认認讨討让譲训訓\
+议議记記讲講许許论論设設访訪证証评評识識诉訴词詞译訳试試诗詩诚誠话話诞誕该該语語误誤诱誘说説请請诸諸读読课課谁誰调調谈談谋謀谜謎谢謝谣謡谱譜负負贝貝财財责責败敗货貨质質购購贯貫\
+贴貼贵貴费費贺賀资資赋賦赌賭赏賞赐賜赖頼赛賽赞賛赠贈赢贏趋趨跃躍车車轨軌转転轮輪软軟轻軽载載较較辉輝辑輯输輸针針钓釣钢鋼钥鑰钱銭钻鑽铅鉛铜銅铭銘销銷锋鋒错錯键鍵闪閃闭閉闲閑闹鬧\
+阅閲阔闊阵陣险険隐隠项項顶頂顾顧颂頌预預领領颈頸颤顫颊頬听聴仆僕乡郷岚嵐飘飄步歩黑黒绽綻纺紡袭襲烂爛灿燦澜瀾每毎德徳沉沈晚晩绵綿旷曠哗嘩娇嬌绊絆茧繭鸢鳶莺鶯鹤鶴鸽鴿樱桜栖棲渊淵\
+涡渦涨漲渔漁溪渓焕煥皱皺窗窓纤繊缠纏肠腸荧蛍轰轟默黙齐斉龄齢汇匯";
+    let c: Vec<char> = PAIRS.chars().filter(|c| !c.is_whitespace()).collect();
+    s.chars().map(|x| c.chunks_exact(2).find(|p| p[0] == x).map_or(x, |p| p[1])).collect()
 }
 
 /// 書きかけの歌詞に見出しを付け、行を整える。言葉は変えない。
@@ -152,6 +176,9 @@ mod tests {
         assert!(!needs("Rock ballad, café, 120 BPM — ok"));
         assert_eq!(split_bpm("Techno.\nIt builds.\nBPM: 128"), ("Techno. It builds.".into(), 128));
         assert_eq!(split_bpm("Rock.\nBPM: 9999").1, 0);
+        assert_eq!(japanese("君の笑颜が风に飞ぶ、梦の时间"), "君の笑顔が風に飛ぶ、夢の時間");
+        let same = "机の上の本、后の月、里の秋、声・学校・会う・恋の歌・画面・写真・独り・礼・虫の音・叶う・据える・失踪・危惧・北斗・云う";
+        assert_eq!(japanese(same), same);
         assert_eq!(tidy("[Verse]  \nあ  \n\nい\n[Chorus]\n**う**"), "[Verse]\nあ\nい\n\n[Chorus]\nう");
     }
 }

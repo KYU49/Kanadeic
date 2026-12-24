@@ -982,6 +982,7 @@ impl Maker {
                     .child(self.num("lm_chunk"))
                     .child(self.line("LM の seed", "lm_seed"))
                     .child(self.line("音声コード", "codes"))
+                    .child(ui::hint(tr("曲の「作り方を左の欄に戻す」を押すと、その曲の音声コードが入ります。取り込んだ曲は、先に「音から下書き」をしてください")))
             }))
     }
 

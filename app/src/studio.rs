@@ -34,7 +34,7 @@ pub enum Work {
     Assist { kind: Assist, req: Box<Request>, writer: Option<String> },
     Inspect { song: Box<Song>, score: Option<f32> },
     Transcribe { song: Box<Song>, models: Box<Request> },
-    Label { samples: Vec<(usize, Sample)>, models: Box<Request> },
+    Label { samples: Vec<(usize, Sample)>, models: Box<Request>, metas: bool },
 }
 
 enum Msg {
@@ -600,14 +600,16 @@ fn run(engine: &Engine, lib: &Library, work: Work, tx: &Sender<Msg>, cancel: &At
             let _ = tx.send(Msg::Updated(song));
             Ok(())
         }
-        Work::Label { samples, models } => {
+        Work::Label { samples, models, metas } => {
             for (n, (i, mut s)) in samples.into_iter().enumerate() {
                 let pcm = Pcm::load(std::path::Path::new(&s.audio_path))?;
                 let r = engine.understand(&models, Source::Pcm(&pcm), cancel)?;
                 s.caption = r.caption;
-                s.bpm = (r.bpm > 0).then_some(r.bpm);
-                s.keyscale = r.keyscale;
-                s.timesignature = r.timesignature;
+                if metas {
+                    s.bpm = (r.bpm > 0).then_some(r.bpm);
+                    s.keyscale = r.keyscale;
+                    s.timesignature = r.timesignature;
+                }
                 s.duration = pcm.seconds() as u32;
                 if s.raw_lyrics.is_empty() {
                     s.is_instrumental = r.lyrics.trim() == kanadeic_core::request::INSTRUMENTAL;

@@ -526,3 +526,11 @@ Python 環境の用意	Setting up Python	正在准备 Python 环境
 学習中	Training	训练中
 無題	Untitled	无题
 FLAC(劣化なし)	FLAC (lossless)	FLAC（无损）
+BPM・キー・拍子は付けない	Skip BPM, key and meter	不标注 BPM、调、拍号
+すべて歌なしの曲	All instrumental	全部为纯音乐
+学習に使う文	Training text	训练用文本
+割合に従う	By ratio	按比例
+書き出しを 44.1 kHz にする(切なら 48 kHz)	Export at 44.1 kHz (48 kHz when off)	以 44.1 kHz 导出（关闭则为 48 kHz）
+曲の「作り方を左の欄に戻す」を押すと、その曲の音声コードが入ります。取り込んだ曲は、先に「音から下書き」をしてください	"Load its settings into the panel" fills in the audio codes of a song. For imported audio, draft from the audio first	点击歌曲的“将设置恢复到左栏”会填入其音频代码。导入的歌曲请先“从音频起草”
+書き出すとき、作り方のファイル(JSON)も添える	Also export the settings as JSON	导出时附带生成设置 (JSON)
+作った LoRA は、同じ大きさ(XL か無印か)のモデルでだけ使えます	The LoRA works only with models of the same size (XL or not)	LoRA 仅可用于相同大小（XL 或普通）的模型

@@ -30,7 +30,7 @@ impl Bench {
             .ensure(&EngineConfig {
                 dir: bin.canonicalize().unwrap(),
                 models: std::env::var("KANADEIC_MODELS").expect("KANADEIC_MODELS を指定してください").into(),
-                adapters: out.join("adapters"),
+                adapters: std::env::var("KANADEIC_ADAPTERS").map(PathBuf::from).unwrap_or_else(|_| out.join("adapters")),
                 device: String::new(),
                 keep_loaded: false,
                 vae_chunk: 0,
@@ -38,7 +38,7 @@ impl Bench {
             })
             .unwrap();
         let n = |s: &str| format!("acestep-v15-xl-{s}-Q8_0.gguf");
-        Self { engine, out, turbo: n("turbo"), base: n("base"), sft: n("sft"), lm: "acestep-5Hz-lm-4B-Q8_0.gguf".into() }
+        Self { engine, out, turbo: n("turbo"), base: "acestep-v15-base-Q8_0.gguf".into(), sft: n("sft"), lm: "acestep-5Hz-lm-4B-Q8_0.gguf".into() }
     }
 
     fn req(&self, model: &str) -> Request {
@@ -181,4 +181,57 @@ fn 途中で止められる() {
     let r = generate::run(&b.engine, &Job { request: Request { duration: 180.0, ..b.req(&b.turbo) }, ..Default::default() }, &c, |_, _| Ok(()));
     println!("中止 {:.1}秒 {:?}", t.elapsed().as_secs_f32(), r.as_ref().err().map(|e| e.to_string()));
     assert!(r.is_err() && t.elapsed().as_secs() < 15);
+}
+
+#[test]
+#[ignore]
+fn 日本語の説明から英訳と作詞をして歌ものを作れる() {
+    let b = Bench::new();
+    let (w, no) = ("Qwen3-4B-Q4_K_M.gguf", AtomicBool::new(false));
+    for (t, want) in [
+        ("深夜のクラブで鳴る、重い低音のテクノ。だんだん盛り上がる", "techno"),
+        ("和太鼓と三味線、尺八を重ねた勇ましい和風ロック", "shamisen"),
+        ("J-POP, バラード, piano, 女性ボーカル", "ballad"),
+        ("小さなバーのジャズトリオ。ウォーキングベースとブラシのドラム、気だるい歌", "jazz"),
+        ("森の中で目を覚ますような、アンビエント。鳥の声と温かいパッド", "ambient"),
+    ] {
+        let (p, bpm) = kanadeic_core::writer::to_prompt(&b.engine, w, t, &no).unwrap();
+        println!("{t}\n  → {p} [{bpm}]");
+        assert!(p.to_lowercase().contains(want), "{want} が抜けている");
+        assert!((40..=220).contains(&bpm));
+        assert!(want != "techno" || (115..=150).contains(&bpm), "テクノなのに {bpm}");
+    }
+    let mut r = b.req(&b.turbo);
+    r.caption = "夏祭りの帰り道、少し切ない歌もの。花火、女性ボーカル".into();
+    r.lyrics.clear();
+    r.vocal_language.clear();
+    let o = b.go("writer", Job { request: r, seeds: vec![1], writer: Some(w.into()), max_batch: 1, ..Default::default() });
+    println!("{}", o[0].request.lyrics);
+    assert_eq!(o[0].request.vocal_language, "ja");
+    assert!(o[0].lines.len() >= 3 && !o[0].sections.is_empty());
+}
+
+/// KANADEIC_ADAPTERS に、2B 版 turbo で学習したアダプターを入れておく。
+#[test]
+#[ignore]
+fn 学習したアダプターが音に効く() {
+    let b = Bench::new();
+    let dir = PathBuf::from(std::env::var("KANADEIC_ADAPTERS").expect("KANADEIC_ADAPTERS を指定してください"));
+    let make = |name: &str, adapter: &str, scale: f32| {
+        let mut r = b.req("acestep-v15-turbo-Q8_0.gguf");
+        r.duration = 20.0;
+        r.adapter = adapter.into();
+        r.adapter_scale = scale;
+        // 設計図の違いに惑わされないよう、LM は使わない
+        b.go(name, Job { request: r, seeds: vec![7], think: false, max_batch: 1, ..Default::default() }).remove(0).pcm
+    };
+    let plain = make("adapter-none", "", 1.0);
+    for a in kanadeic_core::train::adapters(&dir) {
+        assert_eq!(kanadeic_core::train::adapter_is_xl(&dir, &a), Some(false), "{a}");
+        let p = make(&format!("adapter-{a}"), &a, 1.0);
+        let d: f32 = plain.iter().zip(p.iter()).map(|(x, y)| (x[0] - y[0]).abs()).sum::<f32>() / plain.len() as f32;
+        println!("{a}: 付けないときとの差 {d:.5}、最大音量 {:.2}", p.peak());
+        assert!(d > 1e-4, "{a} が効いていない");
+        assert!(p.peak() > 0.05);
+    }
 }

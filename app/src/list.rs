@@ -45,9 +45,9 @@ pub struct SongList {
 /// 書き出し先のフォルダを選んで、曲をまとめて書き出す。
 pub fn export_songs(studio: &Entity<Studio>, ids: Vec<String>, format: export::Format, cx: &mut App) {
     let rx = cx.prompt_for_paths(PathPromptOptions { files: false, directories: true, multiple: false, prompt: Some(tr("書き出し先のフォルダ")) });
-    let (lib, songs, engine) = {
+    let (lib, songs, engine, rate, json) = {
         let s = studio.read(cx);
-        (s.library(), ids.iter().filter_map(|id| s.song(id).cloned()).collect::<Vec<Song>>(), s.settings.find_engine())
+        (s.library(), ids.iter().filter_map(|id| s.song(id).cloned()).collect::<Vec<Song>>(), s.settings.find_engine(), s.settings.export_rate(), s.settings.export_json)
     };
     let studio = studio.downgrade();
     cx.spawn(async move |cx| {
@@ -60,7 +60,7 @@ pub fn export_songs(studio: &Entity<Studio>, ids: Vec<String>, format: export::F
                 for s in &songs {
                     let pcm = lib.load_audio(&s.id)?;
                     let path = export::unique(&dir, &export::safe_name(&s.title), format.ext());
-                    let o = export::Options { format, rate: 48000, lrc: true, json: false };
+                    let o = export::Options { format, rate, lrc: true, json };
                     export::export(s, &pcm, &path, &o, engine.as_deref())?;
                 }
                 anyhow::Ok(())
