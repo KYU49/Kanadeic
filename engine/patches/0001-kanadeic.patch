@@ -1,0 +1,1679 @@
+diff --git a/src/dit-graph.h b/src/dit-graph.h
+index 39c1db9..0d7bc0f 100644
+--- a/src/dit-graph.h
++++ b/src/dit-graph.h
+@@ -1,4 +1,6 @@
+ #pragma once
++#include <utility>
++#include <vector>
+ // dit-graph.h: DiT compute graph construction (ggml)
+ //
+ // Graph builders: timestep embedding, self-attention, cross-attention,
+@@ -116,6 +118,15 @@ static struct ggml_tensor * dit_ggml_build_temb(struct ggml_context * ctx,
+     return temb;  // [H] (used for output adaln)
+ }
+ 
++// Cross-attention capture for lyric alignment (Kanadeic). Layers past the last
++// captured one are skipped, the graph then ends in the captured weights.
++struct DitAttnCapture {
++    std::vector<std::pair<int, int>>  heads;     // (layer, head)
++    int                               enc_from = 0;
++    int                               enc_n    = 0;
++    std::vector<struct ggml_tensor *> out;       // per head [S, enc_n] (row major enc_n x S)
++};
++
+ // F32 manual attention (fallback when flash_attn_ext is not available or imprecise).
+ // Q: [D, S, Nh], K: [D, S_kv, Nkv], V: [D, S_kv, Nkv]
+ // mask: [S_kv, S] F16 or NULL, scale: 1/sqrt(D)
+@@ -281,7 +292,9 @@ static struct ggml_tensor * dit_ggml_build_cross_attn(struct ggml_context * ctx,
+                                                       struct ggml_tensor *  mask,       // [enc_S, S, 1, N] F16 or NULL
+                                                       int                   S,
+                                                       int                   enc_S,
+-                                                      int                   N) {
++                                                      int                   N,
++                                                      DitAttnCapture *      cap       = nullptr,
++                                                      int                   layer_idx = -1) {
+     DiTGGMLConfig & c   = m->cfg;
+     int             D   = c.head_dim;
+     int             Nh  = c.n_heads;
+@@ -334,6 +347,23 @@ static struct ggml_tensor * dit_ggml_build_cross_attn(struct ggml_context * ctx,
+     // mask blocks padding positions in encoder hidden states
+     float scale = 1.0f / sqrtf((float) D);
+ 
++    if (cap) {
++        for (const auto & lh : cap->heads) {
++            if (lh.first != layer_idx) {
++                continue;
++            }
++            int                  g  = lh.second / (Nh / Nkv);
++            struct ggml_tensor * qh = ggml_cont(ctx, ggml_view_2d(ctx, q, D, S, q->nb[1], (size_t) lh.second * q->nb[2]));
++            struct ggml_tensor * kh = ggml_cont(ctx, ggml_view_2d(ctx, k, D, enc_S, k->nb[1], (size_t) g * k->nb[2]));
++            struct ggml_tensor * w  = ggml_mul_mat(ctx, kh, qh);  // [enc_S, S]
++            w                       = ggml_soft_max_ext(ctx, w, mask, scale, 0.0f);
++            w = ggml_view_2d(ctx, w, cap->enc_n, S, w->nb[1], (size_t) cap->enc_from * w->nb[0]);
++            w = ggml_cont(ctx, ggml_transpose(ctx, w));  // [S, enc_n]
++            ggml_set_output(w);
++            cap->out.push_back(w);
++        }
++    }
++
+     // K/V come in F32 from mul_mat (no KV cache here). Cast to F16 before FA,
+     // mirroring llama.cpp build_attn_mha for graphs without a KV cache.
+     if (m->use_flash_attn) {
+@@ -375,7 +405,8 @@ static struct ggml_tensor * dit_ggml_build_layer(struct ggml_context * ctx,
+                                                  struct ggml_tensor *  ca_mask,    // [enc_S, S, 1, N] or NULL
+                                                  int                   S,
+                                                  int                   enc_S,
+-                                                 int                   N) {
++                                                 int                   N,
++                                                 DitAttnCapture *      cap = nullptr) {
+     DiTGGMLConfig & c  = m->cfg;
+     DiTGGMLLayer *  ly = &m->layers[layer_idx];
+     int             H  = c.hidden_size;
+@@ -428,7 +459,7 @@ static struct ggml_tensor * dit_ggml_build_layer(struct ggml_context * ctx,
+     if (enc) {
+         struct ggml_tensor * norm_ca = dit_ggml_rms_norm_weighted(ctx, hidden, ly->cross_attn_norm, c.rms_norm_eps);
+         struct ggml_tensor * ca_out =
+-            dit_ggml_build_cross_attn(ctx, m, ly, norm_ca, enc, positions, ca_mask, S, enc_S, N);
++            dit_ggml_build_cross_attn(ctx, m, ly, norm_ca, enc, positions, ca_mask, S, enc_S, N, cap, layer_idx);
+         hidden = ggml_add(ctx, hidden, ca_out);
+     }
+ 
+@@ -468,7 +499,8 @@ static struct ggml_cgraph * dit_ggml_build_graph(DiTGGML *             m,
+                                                  int                   enc_S,       // encoder sequence length
+                                                  int                   N,           // batch size
+                                                  struct ggml_tensor ** p_input,     // [out] input tensor to fill
+-                                                 struct ggml_tensor ** p_output) {  // [out] output tensor to read
++                                                 struct ggml_tensor ** p_output,  // [out] output tensor to read
++                                                 DitAttnCapture *      cap = nullptr) {
+ 
+     DiTGGMLConfig & c = m->cfg;
+     int             S = T / c.patch_size;  // sequence length after patching
+@@ -573,7 +605,14 @@ static struct ggml_cgraph * dit_ggml_build_graph(DiTGGML *             m,
+     for (int i = 0; i < c.n_layers; i++) {
+         // layer_type=0 (sliding window): sa_mask_sw, layer_type=1 (full): unmasked
+         struct ggml_tensor * sa_mask = (m->layers[i].layer_type == 0) ? sa_mask_sw : nullptr;
+-        hidden = dit_ggml_build_layer(ctx, m, i, hidden, tproj, enc, positions, sa_mask, ca_mask, S, enc_S, N);
++        hidden = dit_ggml_build_layer(ctx, m, i, hidden, tproj, enc, positions, sa_mask, ca_mask, S, enc_S, N, cap);
++        if (cap && !cap->heads.empty() && i == cap->heads.back().first) {
++            *p_output = nullptr;
++            for (struct ggml_tensor * w : cap->out) {
++                ggml_build_forward_expand(gf, w);
++            }
++            return gf;
++        }
+         // Debug dumps at key layers: 0, 6, 12, 18, last
+         if (i == 0 || i == 6 || i == 12 || i == 18 || i == c.n_layers - 1) {
+             char lname[64];
+diff --git a/src/dit-sampler-ex.h b/src/dit-sampler-ex.h
+new file mode 100644
+index 0000000..9dd9373
+--- /dev/null
++++ b/src/dit-sampler-ex.h
+@@ -0,0 +1,649 @@
++#pragma once
++// dit-sampler-ex.h: Kanadeic extended DiT sampler
++//
++// Superset of dit_ggml_generate(): Heun, ADG, CFG interval, velocity clamp and
++// EMA, DCW with any orthogonal wavelet, repaint latent injection, DiT negative
++// prompt, flow-edit and cross-attention capture for lyric alignment.
++// Follows ACE-Step-1.5 acestep/models/base/modeling_acestep_v15_base.py and
++// acestep/models/common/{apg_guidance,dcw_*,flow_edit}.py.
++
++#include "dit-sampler.h"
++#include "philox.h"
++
++#include <algorithm>
++
++// One conditioning branch for N samples.
++struct DitCond {
++    const float * context;     // [N, T, ctx_ch]
++    const float * enc;         // [N, enc_S, H_enc]
++    const int *   real_enc_S;  // [N] unpadded lengths, NULL = enc_S
++};
++
++// Static DiT graph evaluated for (cond, uncond) pairs.
++struct DitRunner {
++    DiTGGML *             m   = nullptr;
++    struct ggml_context * ctx = nullptr;
++    struct ggml_cgraph *  gf  = nullptr;
++    StaticGraph           sg;
++    std::vector<uint8_t>  ctx_buf;
++    int                   T = 0, S = 0, enc_S = 0, N = 0, NG = 0, Oc = 0, ctx_ch = 0, in_ch = 0, H_enc = 0;
++    bool                  cfg = false, batched = false;
++    struct ggml_tensor *  t_input = nullptr, *t_output = nullptr;
++    std::vector<float>    input_buf, enc_buf, full_out;
++    std::vector<int32_t>  pos;
++    std::vector<uint16_t> sa, ca;
++    const void *          last_enc[2] = { nullptr, nullptr };
++    bool                  const_ready = false;
++
++    ~DitRunner() {
++        if (ctx) {
++            static_graph_release(&sg, m->sched);
++            ggml_free(ctx);
++        }
++    }
++
++    bool init(DiTGGML * model, int T_, int enc_S_, int N_, bool cfg_, bool batch_cfg, DitAttnCapture * cap = nullptr) {
++        m       = model;
++        T       = T_;
++        enc_S   = enc_S_;
++        N       = N_;
++        cfg     = cfg_;
++        batched = cfg_ && batch_cfg;
++        NG      = batched ? 2 * N : N;
++        Oc      = m->cfg.out_channels;
++        in_ch   = m->cfg.in_channels;
++        ctx_ch  = in_ch - Oc;
++        S       = T / m->cfg.patch_size;
++
++        ctx_buf.resize(ggml_tensor_overhead() * 8192 + ggml_graph_overhead_custom(8192, false));
++        struct ggml_init_params gp = { ctx_buf.size(), ctx_buf.data(), true };
++        ctx                        = ggml_init(gp);
++        gf    = dit_ggml_build_graph(m, ctx, T, enc_S, NG, &t_input, &t_output, cap);
++        H_enc = (int) ggml_graph_get_tensor(gf, "enc_hidden")->ne[0];
++
++        ggml_backend_sched_reset(m->sched);
++        const char * names[] = { "enc_hidden", "input_latents", "t", "t_r", "positions", "sa_mask_sw", "ca_mask" };
++        for (const char * n : names) {
++            struct ggml_tensor * t = ggml_graph_get_tensor(gf, n);
++            if (t && m->backend != m->cpu_backend) {
++                ggml_backend_sched_set_tensor_backend(m->sched, t, m->backend);
++            }
++        }
++        const char * resident[] = { "enc_hidden", "positions", "sa_mask_sw", "ca_mask" };
++        for (const char * n : resident) {
++            struct ggml_tensor * t = ggml_graph_get_tensor(gf, n);
++            if (t) {
++                ggml_set_input(t);
++                ggml_set_output(t);
++            }
++        }
++        if (!static_graph_alloc(&sg, m->backend, m->sched, gf)) {
++            fprintf(stderr, "[DiT] FATAL: failed to allocate graph\n");
++            return false;
++        }
++
++        pos.resize((size_t) S * NG);
++        sa.resize((size_t) S * S * NG);
++        ca.resize((size_t) enc_S * S * NG);
++        const int      win = m->cfg.sliding_window;
++        const uint16_t zero = ggml_fp32_to_fp16(0.0f), ninf = ggml_fp32_to_fp16(-INFINITY);
++        for (int b = 0; b < NG; b++) {
++            for (int i = 0; i < S; i++) {
++                pos[(size_t) b * S + i] = i;
++                for (int k = 0; k < S; k++) {
++                    int d                                  = i > k ? i - k : k - i;
++                    sa[((size_t) b * S + i) * S + k] = (win <= 0 || S <= win || d <= win) ? zero : ninf;
++                }
++            }
++        }
++        input_buf.resize((size_t) in_ch * T * NG);
++        enc_buf.resize((size_t) H_enc * enc_S * NG);
++        full_out.resize((size_t) Oc * T * NG);
++        return true;
++    }
++
++    void set_named(const char * name, const void * data, size_t bytes) {
++        struct ggml_tensor * t = ggml_graph_get_tensor(gf, name);
++        if (t) {
++            ggml_backend_tensor_set(t, data, 0, bytes);
++        }
++    }
++
++    void fill(int slot0, const float * xt, const DitCond & c) {
++        const uint16_t zero = ggml_fp32_to_fp16(0.0f), ninf = ggml_fp32_to_fp16(-INFINITY);
++        for (int b = 0; b < N; b++) {
++            float *       in  = input_buf.data() + (size_t) (slot0 + b) * T * in_ch;
++            const float * cx  = c.context + (size_t) b * T * ctx_ch;
++            const float * x   = xt + (size_t) b * T * Oc;
++            for (int t = 0; t < T; t++) {
++                memcpy(in + (size_t) t * in_ch, cx + (size_t) t * ctx_ch, ctx_ch * sizeof(float));
++                memcpy(in + (size_t) t * in_ch + ctx_ch, x + (size_t) t * Oc, Oc * sizeof(float));
++            }
++            memcpy(enc_buf.data() + (size_t) (slot0 + b) * enc_S * H_enc, c.enc + (size_t) b * enc_S * H_enc,
++                   (size_t) enc_S * H_enc * sizeof(float));
++            int re = c.real_enc_S ? c.real_enc_S[b] : enc_S;
++            for (int q = 0; q < S; q++) {
++                uint16_t * row = ca.data() + ((size_t) (slot0 + b) * S + q) * enc_S;
++                for (int k = 0; k < enc_S; k++) {
++                    row[k] = k < re ? zero : ninf;
++                }
++            }
++        }
++    }
++
++    void run(float t, const void * enc_key0, const void * enc_key1) {
++        set_named("t", &t, sizeof(float));
++        set_named("t_r", &t, sizeof(float));
++        if (!sg.direct || !const_ready) {
++            set_named("positions", pos.data(), pos.size() * sizeof(int32_t));
++            set_named("sa_mask_sw", sa.data(), sa.size() * sizeof(uint16_t));
++            const_ready = true;
++        }
++        if (!sg.direct || last_enc[0] != enc_key0 || last_enc[1] != enc_key1) {
++            set_named("enc_hidden", enc_buf.data(), enc_buf.size() * sizeof(float));
++            set_named("ca_mask", ca.data(), ca.size() * sizeof(uint16_t));
++            last_enc[0] = enc_key0;
++            last_enc[1] = enc_key1;
++        }
++        ggml_backend_tensor_set(t_input, input_buf.data(), 0, input_buf.size() * sizeof(float));
++        static_graph_compute(&sg, m->backend, m->sched, gf);
++    }
++
++    // vc: conditional velocity, vu: unconditional velocity (cfg only)
++    void eval(const float * xt, float t, const DitCond & cond, const DitCond * uncond, float * vc, float * vu) {
++        const size_t n = (size_t) Oc * T * N;
++        fill(0, xt, cond);
++        if (batched) {
++            fill(N, xt, *uncond);
++            run(t, cond.enc, uncond->enc);
++            ggml_backend_tensor_get(t_output, full_out.data(), 0, 2 * n * sizeof(float));
++            memcpy(vc, full_out.data(), n * sizeof(float));
++            memcpy(vu, full_out.data() + n, n * sizeof(float));
++            return;
++        }
++        run(t, cond.enc, nullptr);
++        ggml_backend_tensor_get(t_output, vc, 0, n * sizeof(float));
++        if (cfg) {
++            fill(0, xt, *uncond);
++            run(t, uncond->enc, nullptr);
++            ggml_backend_tensor_get(t_output, vu, 0, n * sizeof(float));
++        }
++    }
++};
++
++// Plain CFG, used by the Heun corrector so the APG momentum advances once per step.
++static void cfg_plain(const float * c, const float * u, float g, float * out, size_t n) {
++    for (size_t i = 0; i < n; i++) {
++        out[i] = u[i] + g * (c[i] - u[i]);
++    }
++}
++
++// Angle based dynamic guidance, per latent frame over the channels.
++static void adg_forward(const float * x, const float * vc, const float * vu, float sigma, float g, float * out, int Oc, int T) {
++    const double clip = 3.14 / 6;
++    double       w    = g - 1.0;
++    w                 = (w > 0 ? w : 0.0) + 1e-3;
++    std::vector<double> ht(Oc), hu(Oc), perp(Oc);
++    for (int t = 0; t < T; t++) {
++        const size_t o  = (size_t) t * Oc;
++        double       tt = 0, uu = 0, tu = 0;
++        for (int c = 0; c < Oc; c++) {
++            ht[c] = x[o + c] - (double) sigma * vc[o + c];
++            hu[c] = x[o + c] - (double) sigma * vu[o + c];
++            tt += ht[c] * ht[c];
++            uu += hu[c] * hu[c];
++            tu += ht[c] * hu[c];
++        }
++        double cosv  = tu / (sqrt(tt) * sqrt(uu) + 1e-30);
++        cosv         = (std::min)(1.0 - 1e-6, (std::max)(-1.0 + 1e-6, cosv));
++        double theta = acos(cosv);
++        double nt    = (std::min)(clip, (std::max)(-clip, w * theta));
++        double k     = (tu - uu) / (uu + 1e-8);
++        double st    = sin(theta);
++        double f     = st > 1e-3 ? sin(nt) / st : w;
++        double cn    = cos(nt);
++        for (int c = 0; c < Oc; c++) {
++            double p   = (ht[c] - hu[c]) - k * hu[c];
++            out[o + c] = (float) ((x[o + c] - (cn * ht[c] + p * f)) / sigma);
++        }
++    }
++}
++
++static void velocity_clamp(float * v, const float * x, float thr, size_t n) {
++    if (thr <= 0.0f) {
++        return;
++    }
++    double nv = 0, nx = 0;
++    for (size_t i = 0; i < n; i++) {
++        nv += (double) v[i] * v[i];
++        nx += (double) x[i] * x[i];
++    }
++    double s = thr * (sqrt(nx) + 1e-10) / (sqrt(nv) + 1e-10);
++    if (s < 1.0) {
++        for (size_t i = 0; i < n; i++) {
++            v[i] = (float) (v[i] * s);
++        }
++    }
++}
++
++static const std::vector<double> & dcw_wavelet_lo(const std::string & name) {
++    static const std::vector<double> haar  = { 0.70710678118654757, 0.70710678118654757 };
++    static const std::vector<double> db2   = { 0.48296291314453416, 0.83651630373780794, 0.22414386804201339,
++                                               -0.12940952255126037 };
++    static const std::vector<double> db4   = { 0.23037781330889651,  0.71484657055291567,   0.63088076792985892,
++                                               -0.027983769416859854, -0.18703481171909309, 0.030841381835560764,
++                                               0.032883011666885197, -0.010597401785069032 };
++    static const std::vector<double> sym4  = { 0.032223100604042702, -0.012603967262037833, -0.099219543576847216,
++                                               0.29785779560527736,  0.80373875180591614,   0.49761866763201545,
++                                               -0.02963552764599851, -0.075765714789273325 };
++    static const std::vector<double> sym8  = { 0.0018899503327594609, -0.0003029205147213668, -0.014952258337048231,
++                                               0.0038087520138906151, 0.049137179673607506,   -0.027219029917056003,
++                                               -0.051945838107709037, 0.3644418948353314,     0.77718575170052351,
++                                               0.48135965125837221,   -0.061273359067658524,  -0.14329423835080971,
++                                               0.0076074873249176054, 0.031695087811492981,   -0.00054213233179114812,
++                                               -0.0033824159510061256 };
++    static const std::vector<double> coif2 = { 0.016387336463203641,  -0.041464936786871777, -0.067372554723725595,
++                                               0.38611006682276289,   0.81272363544941351,   0.41700518442323908,
++                                               -0.076488599078280761, -0.059434418646431092, 0.02368017194684777,
++                                               0.0056114348193688343, -0.0018232088709110323, -0.00072054944552034698 };
++    if (name == "db2") {
++        return db2;
++    }
++    if (name == "db4") {
++        return db4;
++    }
++    if (name == "sym4") {
++        return sym4;
++    }
++    if (name == "sym8") {
++        return sym8;
++    }
++    if (name == "coif2") {
++        return coif2;
++    }
++    return haar;
++}
++
++// x += lo * P(x - y) + hi * (I - P)(x - y), P = projection on the wavelet low band.
++// Identical to DWT -> scale the band difference -> IDWT because the filter bank
++// reconstructs perfectly (zero padding outside the signal).
++static void dcw_apply(float * x, const float * y, int T, int Oc, float lo, float hi, const std::string & wavelet) {
++    const std::vector<double> & h = dcw_wavelet_lo(wavelet);
++    const int                   L = (int) h.size();
++    std::vector<double>         d(T), p(T);
++    for (int c = 0; c < Oc; c++) {
++        for (int t = 0; t < T; t++) {
++            d[t] = (double) x[(size_t) t * Oc + c] - y[(size_t) t * Oc + c];
++            p[t] = 0.0;
++        }
++        for (int s = -((L - 1) / 2) * 2; s < T; s += 2) {
++            double a = 0.0;
++            for (int j = 0; j < L; j++) {
++                if (s + j >= 0 && s + j < T) {
++                    a += d[s + j] * h[j];
++                }
++            }
++            for (int j = 0; j < L; j++) {
++                if (s + j >= 0 && s + j < T) {
++                    p[s + j] += a * h[j];
++                }
++            }
++        }
++        for (int t = 0; t < T; t++) {
++            x[(size_t) t * Oc + c] += (float) (lo * p[t] + hi * (d[t] - p[t]));
++        }
++    }
++}
++
++struct DitSampleParams {
++    int             N = 1, T = 0, enc_S = 0, num_steps = 0;
++    const float *   schedule       = nullptr;
++    const float *   noise          = nullptr;
++    DitCond         cond           = {};
++    DitCond         cond_switch    = {};  // used from cover_steps on when context != NULL
++    const float *   enc_neg        = nullptr;  // [N, enc_S, H] negative prompt, NULL = null embedding
++    const int *     real_enc_S_neg = nullptr;
++    int             cover_steps    = -1;
++    float           guidance       = 1.0f;
++    bool            use_batch_cfg  = true;
++    const int64_t * seeds          = nullptr;
++    const float *   clean_src      = nullptr;  // [T, Oc] repaint source, NULL = no injection
++    int             t0 = 0, t1 = 0;
++    AceRequest      r;
++    bool (*cancel)(void *) = nullptr;
++    void * cancel_data     = nullptr;
++};
++
++// Null-embedding (or negative prompt) branch storage.
++struct DitUncond {
++    std::vector<float> enc;
++    std::vector<int>   real;
++};
++
++static bool dit_make_uncond(DiTGGML * m, const DitSampleParams & p, int H, DitUncond & u) {
++    if (!m->null_condition_emb) {
++        return false;
++    }
++    u.enc.resize((size_t) p.N * p.enc_S * H);
++    if (p.enc_neg) {
++        memcpy(u.enc.data(), p.enc_neg, u.enc.size() * sizeof(float));
++        u.real.assign(p.real_enc_S_neg, p.real_enc_S_neg + p.N);
++        return true;
++    }
++    std::vector<float> e(H);
++    if (m->null_condition_emb->type == GGML_TYPE_BF16) {
++        std::vector<uint16_t> raw(H);
++        ggml_backend_tensor_get(m->null_condition_emb, raw.data(), 0, H * sizeof(uint16_t));
++        for (int i = 0; i < H; i++) {
++            uint32_t w = (uint32_t) raw[i] << 16;
++            memcpy(&e[i], &w, 4);
++        }
++    } else {
++        ggml_backend_tensor_get(m->null_condition_emb, e.data(), 0, H * sizeof(float));
++    }
++    for (size_t s = 0; s < (size_t) p.N * p.enc_S; s++) {
++        memcpy(u.enc.data() + s * H, e.data(), H * sizeof(float));
++    }
++    u.real.clear();
++    for (int b = 0; b < p.N; b++) {
++        u.real.push_back(p.cond.real_enc_S ? p.cond.real_enc_S[b] : p.enc_S);
++    }
++    return true;
++}
++
++static int dit_generate_ex(DiTGGML * model, const DitSampleParams & p, float * output) {
++    const AceRequest & r     = p.r;
++    const AceExt &     e     = r.ext;
++    const int          Oc    = model->cfg.out_channels;
++    const size_t       n_per = (size_t) p.T * Oc, n = n_per * p.N;
++    const bool         cfg   = p.guidance > 1.0f && model->null_condition_emb;
++    const bool         heun  = r.solver == "heun";
++
++    DitRunner run;
++    if (!run.init(model, p.T, p.enc_S, p.N, cfg, p.use_batch_cfg)) {
++        return -1;
++    }
++    DitUncond u;
++    if (cfg) {
++        dit_make_uncond(model, p, run.H_enc, u);
++    }
++    const SolverInfo * si = solver_lookup(heun ? "euler" : r.solver.c_str());
++    if (!si) {
++        si = solver_lookup("euler");
++    }
++    fprintf(stderr, "[DiT] N=%d T=%d enc_S=%d solver=%s cfg=%s%s guidance=%.2f\n", p.N, p.T, p.enc_S, r.solver.c_str(),
++            !cfg ? "off" : e.use_adg ? "adg" : "apg", p.enc_neg && cfg ? "+neg" : "", p.guidance);
++
++    SolverState st;
++    st.seeds          = p.seeds;
++    st.batch_n        = p.N;
++    st.n_per          = (int) n_per;
++    st.stork_substeps = r.stork_substeps;
++
++    std::vector<APGMomentumBuffer> mom(p.N);
++    std::vector<float>             xt(p.noise, p.noise + n), vt(n), vc(n), vu(cfg ? n : 0), prev, before, raw, v2, xp, den;
++    DitCond                        cond = p.cond;
++
++    auto guided = [&](const float * x, float t, bool corrector, float * v) {
++        DitCond un = { cond.context, u.enc.data(), u.real.data() };
++        run.eval(x, t, cond, cfg ? &un : nullptr, vc.data(), vu.data());
++        const bool apply = cfg && t >= e.cfg_interval_start && t <= e.cfg_interval_end;
++        for (int b = 0; b < p.N; b++) {
++            const size_t o = n_per * b;
++            if (!apply) {
++                memcpy(v + o, vc.data() + o, n_per * sizeof(float));
++            } else if (e.use_adg && t > 0.0f) {
++                adg_forward(x + o, vc.data() + o, vu.data() + o, t, p.guidance, v + o, Oc, p.T);
++            } else if (corrector || e.use_adg) {
++                cfg_plain(vc.data() + o, vu.data() + o, p.guidance, v + o, n_per);
++            } else {
++                apg_forward(vc.data() + o, vu.data() + o, p.guidance, mom[b], v + o, Oc, p.T);
++            }
++            velocity_clamp(v + o, x + o, e.velocity_norm_threshold, n_per);
++        }
++    };
++
++    const float ema    = e.velocity_ema_factor;
++    const int   inject = p.clean_src ? (int) lroundf(e.repaint_injection * p.num_steps) : 0;
++    for (int step = 0; step < p.num_steps; step++) {
++        if (p.cancel && p.cancel(p.cancel_data)) {
++            fprintf(stderr, "[DiT] Cancelled at step %d/%d\n", step, p.num_steps);
++            return -1;
++        }
++        if (p.cond_switch.context && p.cover_steps >= 0 && step >= p.cover_steps && cond.context != p.cond_switch.context) {
++            cond = p.cond_switch;
++            fprintf(stderr, "[DiT] Cover: switched to non-cover context at step %d/%d\n", step, p.num_steps);
++        }
++        const float t  = p.schedule[step];
++        const bool  last = step == p.num_steps - 1;
++        const float tn = last ? 0.0f : p.schedule[step + 1];
++        guided(xt.data(), t, false, vt.data());
++        if (ema > 0.0f && !prev.empty()) {
++            for (size_t i = 0; i < n; i++) {
++                vt[i] = (1.0f - ema) * vt[i] + ema * prev[i];
++            }
++        }
++        const bool dcw = (r.dcw_scaler != 0.0f || r.dcw_high_scaler != 0.0f) && !si->injects_noise && !last;
++        if (dcw) {
++            before = xt;
++            raw    = vt;
++        }
++        if (last) {
++            for (size_t i = 0; i < n; i++) {
++                xt[i] -= vt[i] * t;
++            }
++        } else if (heun) {
++            v2.resize(n);
++            xp = xt;
++            for (size_t i = 0; i < n; i++) {
++                xp[i] -= vt[i] * (t - tn);
++            }
++            guided(xp.data(), tn, true, v2.data());
++            for (size_t i = 0; i < n; i++) {
++                float w = ema > 0.0f ? (1.0f - ema) * v2[i] + ema * vt[i] : v2[i];
++                vt[i]   = 0.5f * (vt[i] + w);
++                xt[i] -= vt[i] * (t - tn);
++            }
++        } else {
++            st.step_index = step;
++            si->step_fn(xt.data(), vt.data(), t, tn, (int) n, st, {}, vt.data());
++        }
++        if (dcw) {
++            den.resize(n_per);
++            const std::string & md = r.dcw_mode;
++            float               lo = 0, hi = 0;
++            if (md == "high") {
++                hi = (1.0f - t) * r.dcw_scaler;
++            } else if (md == "double") {
++                lo = t * r.dcw_scaler;
++                hi = (1.0f - t) * r.dcw_high_scaler;
++            } else if (md == "pix") {
++                lo = hi = r.dcw_scaler;
++            } else {
++                lo = t * r.dcw_scaler;
++            }
++            for (int b = 0; b < p.N; b++) {
++                const size_t o = n_per * b;
++                for (size_t i = 0; i < n_per; i++) {
++                    den[i] = before[o + i] - raw[o + i] * t;
++                }
++                dcw_apply(xt.data() + o, den.data(), p.T, Oc, lo, hi, e.dcw_wavelet);
++            }
++        }
++        if (ema > 0.0f) {
++            prev = vt;
++        }
++        if (step < inject) {
++            for (int b = 0; b < p.N; b++) {
++                for (int f = 0; f < p.T; f++) {
++                    if (f >= p.t0 && f < p.t1) {
++                        continue;
++                    }
++                    for (int c = 0; c < Oc; c++) {
++                        const size_t i  = n_per * b + (size_t) f * Oc + c;
++                        xt[i] = tn * p.noise[i] + (1.0f - tn) * p.clean_src[(size_t) f * Oc + c];
++                    }
++                }
++            }
++        }
++        fprintf(stderr, "[DiT] Step %d/%d t=%.3f\n", step + 1, p.num_steps, t);
++    }
++    memcpy(output, xt.data(), n * sizeof(float));
++    return 0;
++}
++
++// Flow-edit: morph src latents toward the target condition without inversion.
++// p.cond is the target, src the source condition, p.clean_src the source latents.
++static int dit_flow_edit(DiTGGML * model, const DitSampleParams & p, const DitCond & src, int64_t seed, float * output) {
++    const AceExt & e     = p.r.ext;
++    const int      Oc    = model->cfg.out_channels;
++    const size_t   n     = (size_t) p.T * Oc;
++    const bool     cfg   = p.guidance > 1.0f && model->null_condition_emb;
++    const int      n_min = (int) (p.num_steps * e.edit_n_min), n_max = (int) (p.num_steps * e.edit_n_max);
++    const int      n_avg = (std::max)(1, e.edit_n_avg);
++
++    DitRunner run;
++    if (!run.init(model, p.T, p.enc_S, 1, cfg, p.use_batch_cfg)) {
++        return -1;
++    }
++    DitUncond u;
++    if (cfg) {
++        dit_make_uncond(model, p, run.H_enc, u);
++    }
++    fprintf(stderr, "[FlowEdit] steps=%d window=[%d,%d) avg=%d guidance=%.2f\n", p.num_steps, n_min, n_max, n_avg, p.guidance);
++
++    std::vector<float> zt(p.clean_src, p.clean_src + n), xs(n), xt(n), vc(n), vu(n), v(n), noise(n), prev_s, prev_t, tar;
++    std::vector<double> ds(n), dt(n), vs_sum(n), vt_sum(n);
++    APGMomentumBuffer   ms, mt;
++    int64_t             draw = 0;
++    auto                next_noise = [&]() { philox_randn(seed + 7919 * draw++, noise.data(), (int) n, true); };
++
++    auto branch = [&](const float * x, float t, const DitCond & c, APGMomentumBuffer & mb, std::vector<double> * diff) {
++        DitCond un = { c.context, u.enc.data(), u.real.data() };
++        run.eval(x, t, c, cfg ? &un : nullptr, vc.data(), vu.data());
++        if (cfg && t >= e.cfg_interval_start && t <= e.cfg_interval_end) {
++            if (diff) {
++                for (size_t i = 0; i < n; i++) {
++                    (*diff)[i] += (double) vc[i] - vu[i];
++                }
++            }
++            apg_forward(vc.data(), vu.data(), p.guidance, mb, v.data(), Oc, p.T);
++        } else {
++            v = vc;
++        }
++        velocity_clamp(v.data(), x, e.velocity_norm_threshold, n);
++    };
++    auto smooth = [&](std::vector<double> & sum, std::vector<float> & prev) {
++        std::vector<float> a(n);
++        for (size_t i = 0; i < n; i++) {
++            a[i] = (float) (sum[i] / n_avg);
++            if (e.velocity_ema_factor > 0.0f && !prev.empty()) {
++                a[i] = (1.0f - e.velocity_ema_factor) * a[i] + e.velocity_ema_factor * prev[i];
++            }
++        }
++        prev = a;
++        return a;
++    };
++
++    for (int step = n_min; step < p.num_steps; step++) {
++        if (p.cancel && p.cancel(p.cancel_data)) {
++            return -1;
++        }
++        const float t = p.schedule[step], tn = step + 1 < p.num_steps ? p.schedule[step + 1] : 0.0f;
++        if (step < n_max) {
++            const APGMomentumBuffer ms0 = ms, mt0 = mt;
++            std::fill(ds.begin(), ds.end(), 0.0);
++            std::fill(dt.begin(), dt.end(), 0.0);
++            std::fill(vs_sum.begin(), vs_sum.end(), 0.0);
++            std::fill(vt_sum.begin(), vt_sum.end(), 0.0);
++            for (int a = 0; a < n_avg; a++) {
++                ms = ms0;
++                mt = mt0;
++                next_noise();
++                for (size_t i = 0; i < n; i++) {
++                    xs[i] = (1.0f - t) * p.clean_src[i] + t * noise[i];
++                    xt[i] = zt[i] + xs[i] - p.clean_src[i];
++                }
++                branch(xs.data(), t, src, ms, &ds);
++                for (size_t i = 0; i < n; i++) {
++                    vs_sum[i] += v[i];
++                }
++                branch(xt.data(), t, p.cond, mt, &dt);
++                for (size_t i = 0; i < n; i++) {
++                    vt_sum[i] += v[i];
++                }
++            }
++            if (cfg && t >= e.cfg_interval_start && t <= e.cfg_interval_end) {
++                for (size_t i = 0; i < n; i++) {
++                    ds[i] /= n_avg;
++                    dt[i] /= n_avg;
++                }
++                ms = ms0;
++                mt = mt0;
++                ms.update(ds.data(), (int) n);
++                mt.update(dt.data(), (int) n);
++            }
++            std::vector<float> a = smooth(vs_sum, prev_s), b = smooth(vt_sum, prev_t);
++            for (size_t i = 0; i < n; i++) {
++                zt[i] += (tn - t) * (b[i] - a[i]);
++            }
++        } else {
++            if (tar.empty()) {
++                next_noise();
++                tar.resize(n);
++                for (size_t i = 0; i < n; i++) {
++                    tar[i] = zt[i] + t * (noise[i] - p.clean_src[i]);
++                }
++            }
++            branch(tar.data(), t, p.cond, mt, nullptr);
++            for (size_t i = 0; i < n; i++) {
++                float w = v[i];
++                if (e.velocity_ema_factor > 0.0f && !prev_t.empty()) {
++                    w = (1.0f - e.velocity_ema_factor) * w + e.velocity_ema_factor * prev_t[i];
++                }
++                v[i] = w;
++                tar[i] += (tn - t) * w;
++            }
++            prev_t = v;
++        }
++        fprintf(stderr, "[DiT] Step %d/%d t=%.3f\n", step + 1, p.num_steps, t);
++    }
++    memcpy(output, tar.empty() ? zt.data() : tar.data(), n * sizeof(float));
++    return 0;
++}
++
++// Run one forward at noise level t and read the captured cross-attention heads.
++// out: [heads, lyric_n, S] f32
++static int dit_capture_attention(DiTGGML *       model,
++                                 const float *   xt,
++                                 const DitCond & cond,
++                                 int             enc_S,
++                                 int             T,
++                                 float           t,
++                                 int             lyric_from,
++                                 int             lyric_n,
++                                 std::vector<float> & out,
++                                 int &           n_heads) {
++    DitAttnCapture cap;
++    // alignment heads published in the model configs (lyric_alignment_layers_config)
++    if (model->cfg.n_layers > 24) {
++        cap.heads = { { 3, 18 }, { 3, 27 }, { 4, 22 }, { 5, 5 }, { 5, 6 }, { 5, 7 }, { 6, 2 }, { 6, 12 }, { 6, 13 }, { 7, 20 }, { 7, 21 } };
++    } else {
++        cap.heads = { { 2, 6 }, { 3, 10 }, { 3, 11 }, { 4, 3 }, { 5, 8 }, { 5, 9 }, { 6, 8 } };
++    }
++    cap.enc_from = lyric_from;
++    cap.enc_n    = lyric_n;
++    DitRunner run;
++    if (!run.init(model, T, enc_S, 1, false, false, &cap)) {
++        return -1;
++    }
++    run.fill(0, xt, cond);
++    run.run(t, cond.enc, nullptr);
++    n_heads = (int) cap.out.size();
++    out.resize((size_t) n_heads * lyric_n * run.S);
++    for (int h = 0; h < n_heads; h++) {
++        ggml_backend_tensor_get(cap.out[h], out.data() + (size_t) h * lyric_n * run.S, 0,
++                                (size_t) lyric_n * run.S * sizeof(float));
++    }
++    return 0;
++}
+diff --git a/src/pipeline-lm.cpp b/src/pipeline-lm.cpp
+index b73695f..538fdfc 100644
+--- a/src/pipeline-lm.cpp
++++ b/src/pipeline-lm.cpp
+@@ -720,7 +720,7 @@ int ace_lm_generate(AceLm *            ctx,
+     bool need_lyrics    = base[0].lyrics.empty();
+     bool has_all_metas =
+         (base[0].bpm > 0 && base[0].duration > 0 && !base[0].keyscale.empty() && !base[0].timesignature.empty());
+-    bool need_fill  = need_lyrics || !has_all_metas;
++    bool need_fill  = need_lyrics || (!has_all_metas && first.ext.use_cot_metas);
+     bool skip_codes = (mode == LM_MODE_INSPIRE || mode == LM_MODE_FORMAT);
+ 
+     // These flags steer the whole batch, so every request must agree on them.
+@@ -818,6 +818,9 @@ int ace_lm_generate(AceLm *            ctx,
+                 if (!ace.keyscale.empty()) {
+                     fsm.force_field(*bpe, MetadataFSM::KEYSCALE_VALUE, ace.keyscale);
+                 }
++                if (!first.ext.use_cot_language && ace.vocal_language.empty()) {
++                    fsm.force_field(*bpe, MetadataFSM::LANGUAGE_VALUE, "unknown");
++                }
+                 if (!ace.vocal_language.empty() && ace.vocal_language != "unknown") {
+                     fsm.force_field(*bpe, MetadataFSM::LANGUAGE_VALUE, ace.vocal_language);
+                 }
+@@ -943,6 +946,128 @@ int ace_lm_generate(AceLm *            ctx,
+     return 0;
+ }
+ 
++// Kanadeic: PMI / top-k recall of the conditions given audio codes.
++// Matches acestep/core/scoring/lm_score.py.
++int ace_lm_score(AceLm * ctx, const AceRequest & r, std::string * json, bool (*cancel)(void *), void * cancel_data) {
++    std::vector<int> codes;
++    for (const char * c = r.audio_codes.c_str(); *c;) {
++        char * e = nullptr;
++        long   v = strtol(c, &e, 10);
++        if (e == c) {
++            c++;
++            continue;
++        }
++        codes.push_back((int) v);
++        c = e;
++    }
++    if (codes.empty()) {
++        fprintf(stderr, "[LM-Score] audio_codes required\n");
++        return -1;
++    }
++    Qwen3LM * m = store_require_lm(ctx->store, ctx->lm_key);
++    if (!m) {
++        return -1;
++    }
++    ModelHandle    guard(ctx->store, m);
++    BPETokenizer * bpe = store_bpe(ctx->store, ctx->params.model_path);
++    if (!bpe) {
++        return -1;
++    }
++    const int          V = m->cfg.vocab_size;
++    std::vector<float> first_c(V), first_u(V), lg(V);
++    std::vector<int>   pc = build_understand_prompt(*bpe, codes.data(), (int) codes.size());
++    std::vector<int>   pu = build_custom_prompt(
++        *bpe, (std::string("# Instruction\n") + LM_UNDERSTAND_INSTRUCTION + "\n").c_str(), "NO USER INPUT");
++    if ((int) pc.size() + 2048 > m->cfg.max_seq_len) {
++        fprintf(stderr, "[LM-Score] audio too long for the context\n");
++        return -1;
++    }
++
++    auto target = [&](const std::string & yaml, const std::string & after) {
++        std::vector<int> t = { TOKEN_THINK };
++        auto             a = bpe_encode(bpe, "\n" + yaml, false);
++        t.insert(t.end(), a.begin(), a.end());
++        t.push_back(TOKEN_THINK_END);
++        a = bpe_encode(bpe, "\n" + after, false);
++        t.insert(t.end(), a.begin(), a.end());
++        return t;
++    };
++    // Walk the target once from a freshly prefilled prompt. Returns mean log prob
++    // and the rank weighted top-10 recall.
++    bool stop = false;
++    auto walk = [&](const std::vector<int> & prompt, std::vector<float> & first, bool & have, const std::vector<int> & t,
++                    double & logp, double & recall) {
++        qw3lm_reset_kv(m, 0);
++        qw3lm_forward(m, prompt.data(), (int) prompt.size(), 0, first.data());
++        have   = true;
++        lg     = first;
++        logp   = 0;
++        recall = 0;
++        for (size_t i = 0; i < t.size() && !stop; i++) {
++            float mx = lg[0];
++            for (int v = 1; v < V; v++) {
++                mx = lg[v] > mx ? lg[v] : mx;
++            }
++            double sum  = 0;
++            int    rank = 1;
++            for (int v = 0; v < V; v++) {
++                sum += exp((double) lg[v] - mx);
++                rank += lg[v] > lg[t[i]];
++            }
++            logp += (double) lg[t[i]] - mx - log(sum);
++            recall += rank <= 10 ? 1.0 - (rank - 1) / 10.0 : 0.0;
++            if (i + 1 < t.size()) {
++                qw3lm_forward(m, &t[i], 1, 0, lg.data());
++            }
++            stop = cancel && cancel(cancel_data);
++        }
++        logp /= (double) t.size();
++        recall /= (double) t.size();
++    };
++
++    bool        hc = false, hu = false;
++    std::string out;
++    auto        emit = [&](const char * name, double v) {
++        char b[64];
++        snprintf(b, sizeof(b), "%s\"%s\":%.6f", out.empty() ? "" : ",", name, v);
++        out += b;
++        fprintf(stderr, "[LM-Score] %s=%.4f\n", name, v);
++    };
++    auto field = [&](const char * name, const std::string & val) {
++        if (val.empty() || stop) {
++            return;
++        }
++        double lp, rc;
++        walk(pc, first_c, hc, target(std::string(name) + ": " + val + "\n", ""), lp, rc);
++        emit(name, rc);
++    };
++    field("bpm", r.bpm > 0 ? std::to_string(r.bpm) : "");
++    field("duration", r.duration > 0 ? std::to_string((int) r.duration) : "");
++    field("keyscale", r.keyscale);
++    field("language", r.vocal_language == "unknown" ? "" : r.vocal_language);
++    field("timesignature", r.timesignature);
++    auto pmi = [&](const char * name, const std::vector<int> & t) {
++        double a, b, rc;
++        walk(pc, first_c, hc, t, a, rc);
++        walk(pu, first_u, hu, t, b, rc);
++        emit(name, a - b);
++    };
++    if (!r.caption.empty() && !stop) {
++        AcePrompt p = {};
++        p.caption   = r.caption;
++        pmi("caption_pmi", target(build_cot_yaml(p), ""));
++    }
++    if (!r.lyrics.empty() && !stop) {
++        pmi("lyrics_pmi", target("", "# Lyric\n" + r.lyrics.substr(0, 6000) + "\n"));
++    }
++    qw3lm_reset_kv(m, 0);
++    if (stop) {
++        return -1;
++    }
++    *json = "{" + out + "}";
++    return 0;
++}
++
+ void ace_lm_free(AceLm * ctx) {
+     if (!ctx) {
+         return;
+diff --git a/src/pipeline-lm.h b/src/pipeline-lm.h
+index 12a0516..079296a 100644
+--- a/src/pipeline-lm.h
++++ b/src/pipeline-lm.h
+@@ -56,3 +56,7 @@ void ace_lm_free(AceLm * ctx);
+ // same LM instance when their params are propagated consistently.
+ struct ModelKey;
+ const ModelKey * ace_lm_lm_key(const AceLm * ctx);
++
++// Kanadeic: score how well audio_codes match the request conditions.
++// Writes {"bpm":recall,...,"caption_pmi":x,"lyrics_pmi":y}.
++int ace_lm_score(AceLm * ctx, const AceRequest & r, std::string * json, bool (*cancel)(void *), void * cancel_data);
+diff --git a/src/pipeline-synth-impl.h b/src/pipeline-synth-impl.h
+index b7199e5..380c3db 100644
+--- a/src/pipeline-synth-impl.h
++++ b/src/pipeline-synth-impl.h
+@@ -66,6 +66,7 @@ struct SynthState {
+     // mode flags
+     bool  is_repaint;
+     bool  is_lego_region;
++    bool  is_flow_edit = false;  // Kanadeic
+     float rs;
+     float re;
+     bool  use_source_context;
+@@ -119,6 +120,12 @@ struct SynthState {
+     std::vector<int>   per_enc_S_nc_final;
+     std::vector<float> null_cond_vec;
+ 
++    // Kanadeic: negative prompt and flow-edit source encodings, same enc_S as enc_hidden
++    std::vector<float> enc_neg;
++    std::vector<int>   per_enc_S_neg;
++    std::vector<float> enc_src;
++    std::vector<int>   per_enc_S_src;
++
+     // DiT context
+     std::vector<float> context;
+     std::vector<float> context_silence;
+diff --git a/src/pipeline-synth-ops.cpp b/src/pipeline-synth-ops.cpp
+index 821c47a..39aa02f 100644
+--- a/src/pipeline-synth-ops.cpp
++++ b/src/pipeline-synth-ops.cpp
+@@ -6,8 +6,10 @@
+ 
+ #include "pipeline-synth-ops.h"
+ 
++#include "dit-sampler-ex.h"
+ #include "dit-sampler.h"
+ #include "philox.h"
++#include "sampling.h"
+ #include "pipeline-synth-impl.h"
+ #include "task-types.h"
+ #include "vae-enc.h"
+@@ -779,6 +781,15 @@ void ops_init_noise(const AceSynth * ctx, const AceRequest * reqs, int batch_n,
+         float * dst = s.noise.data() + b * s.Oc * s.T;
+         s.seeds[b]  = reqs[b].seed;
+         philox_randn(reqs[b].seed, dst, s.Oc * s.T, /*bf16_round=*/true);
++        if (reqs[b].ext.retake_variance > 0.0f) {
++            // Retake: rotate the initial noise toward a second draw
++            const float        a = reqs[b].ext.retake_variance * 1.57079632679f;
++            std::vector<float> alt((size_t) s.Oc * s.T);
++            philox_randn(reqs[b].ext.retake_seed, alt.data(), s.Oc * s.T, /*bf16_round=*/true);
++            for (size_t i = 0; i < alt.size(); i++) {
++                dst[i] = cosf(a) * dst[i] + sinf(a) * alt[i];
++            }
++        }
+         fprintf(stderr, "[Init-Noise Batch%d] Philox noise seed=%lld, [%d, %d] solver=%s\n", b,
+                 (long long) reqs[b].seed, s.T, s.Oc, s.rr.solver.c_str());
+     }
+@@ -849,13 +860,45 @@ int ops_dit_generate(const AceSynth * ctx, int batch_n, SynthState & s, bool (*c
+     }
+ 
+     s.timer.reset();
+-    int dit_rc = dit_ggml_generate(
+-        dit, s.noise.data(), s.context.data(), s.enc_hidden.data(), s.enc_S, s.T, batch_n, s.num_steps,
+-        s.schedule.data(), s.output.data(), s.guidance_scale, &s.dbg,
+-        s.context_silence.empty() ? nullptr : s.context_silence.data(), s.cover_steps, cancel, cancel_data,
+-        s.per_enc_S.data(), s.enc_hidden_nc.empty() ? nullptr : s.enc_hidden_nc.data(),
+-        s.per_enc_S_nc_final.empty() ? nullptr : s.per_enc_S_nc_final.data(), s.seeds.data(), ctx->params.use_batch_cfg,
+-        s.rr.dcw_scaler, s.rr.dcw_high_scaler, s.rr.dcw_mode.c_str(), s.rr.solver.c_str(), s.rr.stork_substeps);
++    DitSampleParams p;
++    p.N              = batch_n;
++    p.T              = s.T;
++    p.enc_S          = s.enc_S;
++    p.num_steps      = s.num_steps;
++    p.schedule       = s.schedule.data();
++    p.noise          = s.noise.data();
++    p.cond           = { s.context.data(), s.enc_hidden.data(), s.per_enc_S.data() };
++    p.guidance       = s.guidance_scale;
++    p.use_batch_cfg  = ctx->params.use_batch_cfg;
++    p.seeds          = s.seeds.data();
++    p.cover_steps    = s.cover_steps;
++    p.r              = s.rr;
++    p.cancel         = cancel;
++    p.cancel_data    = cancel_data;
++    if (!s.context_silence.empty()) {
++        p.cond_switch = { s.context_silence.data(),
++                          s.enc_hidden_nc.empty() ? s.enc_hidden.data() : s.enc_hidden_nc.data(),
++                          s.per_enc_S_nc_final.empty() ? s.per_enc_S.data() : s.per_enc_S_nc_final.data() };
++    }
++    if (!s.enc_neg.empty()) {
++        p.enc_neg        = s.enc_neg.data();
++        p.real_enc_S_neg = s.per_enc_S_neg.data();
++    }
++    std::vector<float> clean;
++    if ((s.is_repaint && s.have_cover) || s.is_flow_edit) {
++        clean.assign(ctx->meta->silence_full.begin(), ctx->meta->silence_full.begin() + (size_t) s.T * s.Oc);
++        memcpy(clean.data(), s.cover_latents.data(), (size_t) (s.T_cover < s.T ? s.T_cover : s.T) * s.Oc * sizeof(float));
++        p.clean_src = clean.data();
++        p.t0        = s.repaint_t0;
++        p.t1        = s.repaint_t1;
++    }
++    int dit_rc;
++    if (s.is_flow_edit) {
++        DitCond src = { s.context.data(), s.enc_src.data(), s.per_enc_S_src.data() };
++        dit_rc      = dit_flow_edit(dit, p, src, s.rr.ext.retake_seed >= 0 ? s.rr.ext.retake_seed : s.rr.seed, s.output.data());
++    } else {
++        dit_rc = dit_generate_ex(dit, p, s.output.data());
++    }
+     if (dit_rc != 0) {
+         return -1;
+     }
+@@ -898,8 +941,17 @@ int ops_vae_decode(const AceSynth * ctx,
+         for (int b = 0; b < batch_n; b++) {
+             float * dst = s.output.data() + (size_t) b * s.Oc * s.T;
+             for (int t = 0; t < copy_T; t++) {
+-                if (t < s.repaint_t0 || t >= s.repaint_t1) {
+-                    memcpy(dst + (size_t) t * 64, s.cover_latents.data() + (size_t) t * 64, 64 * sizeof(float));
++                const int     cf  = s.is_repaint ? s.rr.ext.repaint_crossfade_frames : 0;
++                const float * src = s.cover_latents.data() + (size_t) t * 64;
++                float         w   = 1.0f;  // share of the generated frame
++                if (t < s.repaint_t0) {
++                    w = 1.0f - (float) (s.repaint_t0 - t) / (float) (cf + 1);
++                } else if (t >= s.repaint_t1) {
++                    w = 1.0f - (float) (t - s.repaint_t1 + 1) / (float) (cf + 1);
++                }
++                w = w < 0.0f ? 0.0f : w;
++                for (int c = 0; c < 64; c++) {
++                    dst[(size_t) t * 64 + c] = w * dst[(size_t) t * 64 + c] + (1.0f - w) * src[c];
+                 }
+             }
+         }
+@@ -958,11 +1010,14 @@ int ops_vae_decode(const AceSynth * ctx,
+             const int T_clip  = T_audio < T_src ? T_audio : T_src;
+             for (int ch = 0; ch < 2; ch++) {
+                 float * pred = out[b].samples + (size_t) ch * T_audio;
++                const int xf = (int) (s.rr.ext.repaint_wav_crossfade * 48000.0f);
+                 for (int si = 0; si < start_s && si < T_clip; si++) {
+-                    pred[si] = s.padded_src[(size_t) si * 2 + ch];
++                    float w  = xf > 0 && start_s - si <= xf ? 1.0f - (float) (start_s - si) / (float) (xf + 1) : 0.0f;
++                    pred[si] = w * pred[si] + (1.0f - w) * s.padded_src[(size_t) si * 2 + ch];
+                 }
+                 for (int si = end_s; si < T_clip; si++) {
+-                    pred[si] = s.padded_src[(size_t) si * 2 + ch];
++                    float w  = xf > 0 && si - end_s < xf ? 1.0f - (float) (si - end_s + 1) / (float) (xf + 1) : 0.0f;
++                    pred[si] = w * pred[si] + (1.0f - w) * s.padded_src[(size_t) si * 2 + ch];
+                 }
+             }
+             fprintf(stderr, "[WAV-Splice Batch%d] hard splice samples [%d, %d) / %d\n", b, start_s, end_s, T_clip);
+@@ -970,3 +1025,110 @@ int ops_vae_decode(const AceSynth * ctx,
+     }
+     return 0;
+ }
++
++// Kanadeic: re-stack [N, old_S, H] into [N, new_S, H] padding with zeros (masked).
++void ops_restack_enc(std::vector<float> & v, int N, int old_S, int new_S) {
++    if (old_S == new_S || v.empty()) {
++        return;
++    }
++    const size_t       H = v.size() / ((size_t) N * old_S);
++    std::vector<float> out((size_t) N * new_S * H, 0.0f);
++    for (int b = 0; b < N; b++) {
++        memcpy(out.data() + (size_t) b * new_S * H, v.data() + (size_t) b * old_S * H, (size_t) old_S * H * sizeof(float));
++    }
++    v = std::move(out);
++}
++
++// Kanadeic: encode an extra prompt set and bring every encoding to one enc_S.
++int ops_encode_extra(const AceSynth * ctx, const AceRequest * reqs, int batch_n, SynthState & s,
++                     std::vector<float> & enc, std::vector<int> & real) {
++    SynthState t;
++    t.instruction_str    = s.instruction_str;
++    t.duration           = s.duration;
++    t.timbre_feats       = s.timbre_feats;
++    t.S_ref_timbre       = s.S_ref_timbre;
++    t.rr                 = reqs[0];
++    t.use_source_context = false;
++    t.is_repaint         = false;
++    t.is_lego_region     = false;
++    debug_init(&t.dbg, nullptr);
++    if (ops_encode_text(ctx, reqs, batch_n, t) != 0) {
++        return -1;
++    }
++    enc         = std::move(t.enc_hidden);
++    real        = t.per_enc_S;
++    const int S = t.enc_S > s.enc_S ? t.enc_S : s.enc_S;
++    ops_restack_enc(enc, batch_n, t.enc_S, S);
++    ops_restack_enc(s.enc_hidden, batch_n, s.enc_S, S);
++    ops_restack_enc(s.enc_hidden_nc, batch_n, s.enc_S, S);
++    ops_restack_enc(s.enc_neg, batch_n, s.enc_S, S);
++    ops_restack_enc(s.enc_src, batch_n, s.enc_S, S);
++    s.enc_S     = S;
++    s.max_enc_S = S;
++    return 0;
++}
++
++// Kanadeic: lyric alignment. Result: u32 header length, JSON header, f32 [heads, tokens, S].
++int ops_align(const AceSynth * ctx, const AceRequest & r, SynthState & s, std::string * out) {
++    BPETokenizer * bpe = store_bpe(ctx->store, ctx->params.text_encoder_path);
++    if (!bpe) {
++        return -1;
++    }
++    std::string text, lyric;
++    build_prompt_strings(r, s.instruction_str, s.duration, text, lyric);
++    const size_t     head = lyric.find("# Lyric\n") + 8, tail = lyric.size() - strlen("<|endoftext|>");
++    std::vector<int> ids  = bpe_encode(bpe, lyric.c_str(), true);
++    std::vector<int> bytes;
++    int              from = -1;
++    size_t           at   = 0;
++    for (size_t i = 0; i < ids.size() && at < tail; i++) {
++        size_t len = bpe_decode(*bpe, { ids[i] }).size();
++        if (at + len > head) {
++            if (from < 0) {
++                from = (int) i;
++                len -= head > at ? head - at : 0;
++                at = at < head ? head : at;
++            }
++            bytes.push_back((int) len);
++        }
++        at += len;
++    }
++    if (from < 0 || bytes.empty()) {
++        fprintf(stderr, "[Align] no lyric tokens\n");
++        return -1;
++    }
++    const float        t = 0.125f;
++    std::vector<float> xt((size_t) s.T * s.Oc);
++    philox_randn(42, xt.data(), (int) xt.size(), true);
++    for (int f = 0; f < s.T; f++) {
++        const float * src = f < s.T_cover ? s.cover_latents.data() + (size_t) f * s.Oc :
++                                            ctx->meta->silence_full.data() + (size_t) f * s.Oc;
++        for (int c = 0; c < s.Oc; c++) {
++            float & x = xt[(size_t) f * s.Oc + c];
++            x         = t * x + (1.0f - t) * src[c];
++        }
++    }
++    DiTGGML * dit = store_require_dit(ctx->store, ctx->dit_key);
++    if (!dit) {
++        return -1;
++    }
++    ModelHandle        guard(ctx->store, dit);
++    std::vector<float> w;
++    int                heads = 0;
++    DitCond            cond  = { s.context.data(), s.enc_hidden.data(), s.per_enc_S.data() };
++    if (dit_capture_attention(dit, xt.data(), cond, s.enc_S, s.T, t, from, (int) bytes.size(), w, heads) != 0) {
++        return -1;
++    }
++    std::string js = "{\"heads\":" + std::to_string(heads) + ",\"tokens\":" + std::to_string(bytes.size()) +
++                     ",\"frames\":" + std::to_string(s.S) + ",\"fps\":12.5,\"bytes\":[";
++    for (size_t i = 0; i < bytes.size(); i++) {
++        js += (i ? "," : "") + std::to_string(bytes[i]);
++    }
++    js += "]}";
++    uint32_t n = (uint32_t) js.size();
++    out->assign((const char *) &n, 4);
++    *out += js;
++    out->append((const char *) w.data(), w.size() * sizeof(float));
++    fprintf(stderr, "[Align] heads=%d tokens=%zu frames=%d\n", heads, bytes.size(), s.S);
++    return 0;
++}
+diff --git a/src/pipeline-synth-ops.h b/src/pipeline-synth-ops.h
+index 1267376..5f0d4d2 100644
+--- a/src/pipeline-synth-ops.h
++++ b/src/pipeline-synth-ops.h
+@@ -68,3 +68,12 @@ int ops_vae_decode(const AceSynth * ctx,
+                    SynthState &     s,
+                    bool (*cancel)(void *),
+                    void * cancel_data);
++
++// Kanadeic extensions
++int ops_encode_extra(const AceSynth *     ctx,
++                     const AceRequest *   reqs,
++                     int                  batch_n,
++                     SynthState &         s,
++                     std::vector<float> & enc,
++                     std::vector<int> &   real);
++int ops_align(const AceSynth * ctx, const AceRequest & r, SynthState & s, std::string * out);
+diff --git a/src/pipeline-synth.cpp b/src/pipeline-synth.cpp
+index 9571bc1..863c724 100644
+--- a/src/pipeline-synth.cpp
++++ b/src/pipeline-synth.cpp
+@@ -294,6 +294,24 @@ static int run_tail(AceSynth *         ctx,
+     if (ops_encode_text(ctx, reqs, batch_n, s) != 0) {
+         return -1;
+     }
++    if (s.guidance_scale > 1.0f && !s.rr.ext.dit_negative_prompt.empty()) {
++        std::vector<AceRequest> neg(reqs, reqs + batch_n);
++        for (AceRequest & q : neg) {
++            q.caption = q.ext.dit_negative_prompt;
++            q.lyrics  = "";
++        }
++        if (ops_encode_extra(ctx, neg.data(), batch_n, s, s.enc_neg, s.per_enc_S_neg) != 0) {
++            return -1;
++        }
++    }
++    if (s.is_flow_edit) {
++        AceRequest q = reqs[0];
++        q.caption    = q.ext.source_caption;
++        q.lyrics     = q.ext.source_lyrics;
++        if (ops_encode_extra(ctx, &q, 1, s, s.enc_src, s.per_enc_S_src) != 0) {
++            return -1;
++        }
++    }
+     if (ops_build_context(ctx, reqs, batch_n, s) != 0) {
+         return -1;
+     }
+@@ -606,6 +624,73 @@ static AceSynthJob * run_complete(AceSynth *         ctx,
+     return job;
+ }
+ 
++// Kanadeic: flow-edit. Source audio morphs from (source_caption, source_lyrics)
++// toward (caption, lyrics) with silence context on both branches.
++static AceSynthJob * run_flow_edit(AceSynth *         ctx,
++                                   const AceRequest * reqs,
++                                   const float *      src_audio,
++                                   int                src_len,
++                                   const float *      src_latents,
++                                   int                src_T_latent,
++                                   const float *      ref_audio,
++                                   int                ref_len,
++                                   const float *      ref_latents,
++                                   int                ref_T_latent,
++                                   bool (*cancel)(void *),
++                                   void * cancel_data) {
++    if (!(src_audio && src_len > 0) && !(src_latents && src_T_latent > 0)) {
++        fprintf(stderr, "[Synth-Run] ERROR: task 'flow-edit' requires source audio or latents\n");
++        return NULL;
++    }
++    AceSynthJob * job    = alloc_job(ctx, reqs, 1);
++    SynthState &  s      = job->state;
++    s.use_source_context = false;
++    s.instruction_str    = DIT_INSTR_TEXT2MUSIC;
++    if (!pinned_encode_src_and_timbre(ctx, src_audio, src_len, src_latents, src_T_latent, ref_audio, ref_len,
++                                      ref_latents, ref_T_latent, s)) {
++        delete job;
++        return NULL;
++    }
++    s.is_flow_edit  = true;
++    s.rr.duration   = (float) s.T_cover / 25.0f;
++    AceRequest r    = s.rr;
++    r.audio_codes   = "";
++    if (run_tail(ctx, &r, 1, s, cancel, cancel_data) != 0) {
++        delete job;
++        return NULL;
++    }
++    return job;
++}
++
++int ace_synth_align(AceSynth *         ctx,
++                    const AceRequest * req,
++                    const float *      src_audio,
++                    int                src_len,
++                    const float *      src_latents,
++                    int                src_T_latent,
++                    std::string *      out) {
++    if (!(src_audio && src_len > 0) && !(src_latents && src_T_latent > 0)) {
++        fprintf(stderr, "[Synth-Run] ERROR: task 'align' requires source audio or latents\n");
++        return -1;
++    }
++    AceSynthJob * job    = alloc_job(ctx, req, 1);
++    SynthState &  s      = job->state;
++    s.use_source_context = false;
++    s.instruction_str    = DIT_INSTR_TEXT2MUSIC;
++    int rc               = -1;
++    if (pinned_encode_src_and_timbre(ctx, src_audio, src_len, src_latents, src_T_latent, NULL, 0, NULL, 0, s)) {
++        s.rr.duration  = (float) s.T_cover / 25.0f;
++        AceRequest r   = s.rr;
++        r.audio_codes  = "";
++        if (ops_resolve_params(ctx, &r, 1, s) == 0 && ops_resolve_T(ctx, s) == 0 && ops_encode_text(ctx, &r, 1, s) == 0 &&
++            ops_build_context(ctx, &r, 1, s) == 0) {
++            rc = ops_align(ctx, r, s, out);
++        }
++    }
++    delete job;
++    return rc;
++}
++
+ // Phase 1 entry point. Dispatches on reqs[0].task_type to the right task
+ // function. task_type is always set: request_init defaults it to text2music,
+ // the JSON parser ignores empty strings.
+@@ -653,6 +738,10 @@ AceSynthJob * ace_synth_job_run_dit(AceSynth *         ctx,
+         return run_complete(ctx, reqs, src_audio, src_len, src_latents, src_T_latent, ref_audio, ref_len, ref_latents,
+                             ref_T_latent, batch_n, cancel, cancel_data);
+     }
++    if (task == TASK_FLOW_EDIT) {
++        return run_flow_edit(ctx, reqs, src_audio, src_len, src_latents, src_T_latent, ref_audio, ref_len, ref_latents,
++                             ref_T_latent, cancel, cancel_data);
++    }
+     fprintf(stderr, "[Synth-Run] ERROR: unknown task_type '%s'\n", task.c_str());
+     return NULL;
+ }
+diff --git a/src/pipeline-synth.h b/src/pipeline-synth.h
+index 4f23161..df78727 100644
+--- a/src/pipeline-synth.h
++++ b/src/pipeline-synth.h
+@@ -99,3 +99,12 @@ void ace_synth_job_free(AceSynthJob * job);
+ void ace_audio_free(AceAudio * audio);
+ 
+ void ace_synth_free(AceSynth * ctx);
++
++// Kanadeic: cross-attention weights of the lyric tokens for alignment.
++int ace_synth_align(AceSynth *         ctx,
++                    const AceRequest * req,
++                    const float *      src_audio,
++                    int                src_len,
++                    const float *      src_latents,
++                    int                src_T_latent,
++                    std::string *      out);
+diff --git a/src/pipeline-understand.cpp b/src/pipeline-understand.cpp
+index 8fc127f..33d3c1f 100644
+--- a/src/pipeline-understand.cpp
++++ b/src/pipeline-understand.cpp
+@@ -18,6 +18,7 @@
+ #include "timer.h"
+ #include "vae-enc.h"
+ 
++#include <algorithm>
+ #include <cmath>
+ #include <cstdint>
+ #include <cstdio>
+@@ -283,6 +284,18 @@ int ace_understand_generate(AceUnderstand *      ctx,
+     MetadataFSM fsm;
+     if (fsm_template) {
+         fsm = *fsm_template;
++        // Kanadeic: the length is known from the codes, and the caller may pin
++        // what they already know (a wrong language guess ruins the lyrics).
++        fsm.force_field(*bpe, MetadataFSM::DURATION_VALUE, std::to_string(std::max<int>(1, (int) codes.size() / 5)));
++        if (req->bpm > 0) {
++            fsm.force_field(*bpe, MetadataFSM::BPM_VALUE, std::to_string(req->bpm));
++        }
++        if (!req->keyscale.empty()) {
++            fsm.force_field(*bpe, MetadataFSM::KEYSCALE_VALUE, req->keyscale);
++        }
++        if (!req->vocal_language.empty() && req->vocal_language != "unknown") {
++            fsm.force_field(*bpe, MetadataFSM::LANGUAGE_VALUE, req->vocal_language);
++        }
+     }
+ 
+     // Step 3: build understand prompt
+@@ -350,6 +363,31 @@ int ace_understand_generate(AceUnderstand *      ctx,
+ 
+         gen_tokens.push_back(tok);
+ 
++        // Kanadeic: transcription easily falls into repeating one phrase until
++        // the token budget runs out. Stop there and keep two repetitions.
++        if (past_think) {
++            const int n    = (int) gen_tokens.size();
++            int       loop = 0;
++            for (int p = 1; p <= 96 && !loop; p++) {
++                const int reps = std::max<int>(6, 24 / p);
++                if (n < p * reps) {
++                    continue;
++                }
++                bool same = true;
++                for (int i = n - p * (reps - 1); i < n && same; i++) {
++                    same = gen_tokens[i] == gen_tokens[i - p];
++                }
++                if (same) {
++                    loop = p * (reps - 2);
++                }
++            }
++            if (loop) {
++                gen_tokens.resize(n - loop);
++                fprintf(stderr, "[Understand] Repetition detected, stopping\n");
++                break;
++            }
++        }
++
+         // Next token forward
+         qw3lm_forward(model, &tok, 1, 0, logits.data());
+     }
+diff --git a/src/request.cpp b/src/request.cpp
+index 8633862..94470bd 100644
+--- a/src/request.cpp
++++ b/src/request.cpp
+@@ -63,6 +63,7 @@ void request_init(AceRequest * r) {
+     r->vae                  = "";
+     r->peak_clip            = 10;
+     r->mp3_bitrate          = 128;
++    r->ext                  = AceExt();
+ }
+ 
+ // helper: get yyjson string as std::string
+@@ -74,6 +75,65 @@ static inline std::string yy_str(yyjson_val * v) {
+ static void request_parse_obj(yyjson_val * obj, AceRequest * r) {
+     yyjson_val * v;
+ 
++    // Kanadeic extensions
++    if ((v = yyjson_obj_get(obj, "dit_negative_prompt")) && yyjson_is_str(v)) {
++        r->ext.dit_negative_prompt = yy_str(v);
++    }
++    if ((v = yyjson_obj_get(obj, "retake_seed")) && yyjson_is_num(v)) {
++        r->ext.retake_seed = (int64_t) yyjson_get_num(v);
++    }
++    if ((v = yyjson_obj_get(obj, "retake_variance")) && yyjson_is_num(v)) {
++        r->ext.retake_variance = (float) yyjson_get_num(v);
++    }
++    if ((v = yyjson_obj_get(obj, "cfg_interval_start")) && yyjson_is_num(v)) {
++        r->ext.cfg_interval_start = (float) yyjson_get_num(v);
++    }
++    if ((v = yyjson_obj_get(obj, "cfg_interval_end")) && yyjson_is_num(v)) {
++        r->ext.cfg_interval_end = (float) yyjson_get_num(v);
++    }
++    if ((v = yyjson_obj_get(obj, "use_adg")) && yyjson_is_bool(v)) {
++        r->ext.use_adg = yyjson_get_bool(v);
++    }
++    if ((v = yyjson_obj_get(obj, "velocity_norm_threshold")) && yyjson_is_num(v)) {
++        r->ext.velocity_norm_threshold = (float) yyjson_get_num(v);
++    }
++    if ((v = yyjson_obj_get(obj, "velocity_ema_factor")) && yyjson_is_num(v)) {
++        r->ext.velocity_ema_factor = (float) yyjson_get_num(v);
++    }
++    if ((v = yyjson_obj_get(obj, "dcw_wavelet")) && yyjson_is_str(v)) {
++        r->ext.dcw_wavelet = yy_str(v);
++    }
++    if ((v = yyjson_obj_get(obj, "repaint_injection")) && yyjson_is_num(v)) {
++        r->ext.repaint_injection = (float) yyjson_get_num(v);
++    }
++    if ((v = yyjson_obj_get(obj, "repaint_crossfade_frames")) && yyjson_is_num(v)) {
++        r->ext.repaint_crossfade_frames = (int) yyjson_get_num(v);
++    }
++    if ((v = yyjson_obj_get(obj, "repaint_wav_crossfade")) && yyjson_is_num(v)) {
++        r->ext.repaint_wav_crossfade = (float) yyjson_get_num(v);
++    }
++    if ((v = yyjson_obj_get(obj, "source_caption")) && yyjson_is_str(v)) {
++        r->ext.source_caption = yy_str(v);
++    }
++    if ((v = yyjson_obj_get(obj, "source_lyrics")) && yyjson_is_str(v)) {
++        r->ext.source_lyrics = yy_str(v);
++    }
++    if ((v = yyjson_obj_get(obj, "edit_n_min")) && yyjson_is_num(v)) {
++        r->ext.edit_n_min = (float) yyjson_get_num(v);
++    }
++    if ((v = yyjson_obj_get(obj, "edit_n_max")) && yyjson_is_num(v)) {
++        r->ext.edit_n_max = (float) yyjson_get_num(v);
++    }
++    if ((v = yyjson_obj_get(obj, "edit_n_avg")) && yyjson_is_num(v)) {
++        r->ext.edit_n_avg = (int) yyjson_get_num(v);
++    }
++    if ((v = yyjson_obj_get(obj, "use_cot_metas")) && yyjson_is_bool(v)) {
++        r->ext.use_cot_metas = yyjson_get_bool(v);
++    }
++    if ((v = yyjson_obj_get(obj, "use_cot_language")) && yyjson_is_bool(v)) {
++        r->ext.use_cot_language = yyjson_get_bool(v);
++    }
++
+     // strings
+     if ((v = yyjson_obj_get(obj, "caption")) && yyjson_is_str(v)) {
+         r->caption = yy_str(v);
+@@ -360,6 +420,65 @@ static yyjson_mut_doc * request_build_doc(const AceRequest * r, bool sparse) {
+         yyjson_mut_obj_add_str(doc, root, "vocal_language", r->vocal_language.c_str());
+     }
+ 
++    // Kanadeic extensions
++    if (all || r->ext.dit_negative_prompt != def.ext.dit_negative_prompt) {
++        yyjson_mut_obj_add_str(doc, root, "dit_negative_prompt", r->ext.dit_negative_prompt.c_str());
++    }
++    if (all || r->ext.retake_seed != def.ext.retake_seed) {
++        yyjson_mut_obj_add_sint(doc, root, "retake_seed", r->ext.retake_seed);
++    }
++    if (all || r->ext.retake_variance != def.ext.retake_variance) {
++        yyjson_mut_obj_add_real(doc, root, "retake_variance", r->ext.retake_variance);
++    }
++    if (all || r->ext.cfg_interval_start != def.ext.cfg_interval_start) {
++        yyjson_mut_obj_add_real(doc, root, "cfg_interval_start", r->ext.cfg_interval_start);
++    }
++    if (all || r->ext.cfg_interval_end != def.ext.cfg_interval_end) {
++        yyjson_mut_obj_add_real(doc, root, "cfg_interval_end", r->ext.cfg_interval_end);
++    }
++    if (all || r->ext.use_adg != def.ext.use_adg) {
++        yyjson_mut_obj_add_bool(doc, root, "use_adg", r->ext.use_adg);
++    }
++    if (all || r->ext.velocity_norm_threshold != def.ext.velocity_norm_threshold) {
++        yyjson_mut_obj_add_real(doc, root, "velocity_norm_threshold", r->ext.velocity_norm_threshold);
++    }
++    if (all || r->ext.velocity_ema_factor != def.ext.velocity_ema_factor) {
++        yyjson_mut_obj_add_real(doc, root, "velocity_ema_factor", r->ext.velocity_ema_factor);
++    }
++    if (all || r->ext.dcw_wavelet != def.ext.dcw_wavelet) {
++        yyjson_mut_obj_add_str(doc, root, "dcw_wavelet", r->ext.dcw_wavelet.c_str());
++    }
++    if (all || r->ext.repaint_injection != def.ext.repaint_injection) {
++        yyjson_mut_obj_add_real(doc, root, "repaint_injection", r->ext.repaint_injection);
++    }
++    if (all || r->ext.repaint_crossfade_frames != def.ext.repaint_crossfade_frames) {
++        yyjson_mut_obj_add_int(doc, root, "repaint_crossfade_frames", r->ext.repaint_crossfade_frames);
++    }
++    if (all || r->ext.repaint_wav_crossfade != def.ext.repaint_wav_crossfade) {
++        yyjson_mut_obj_add_real(doc, root, "repaint_wav_crossfade", r->ext.repaint_wav_crossfade);
++    }
++    if (all || r->ext.source_caption != def.ext.source_caption) {
++        yyjson_mut_obj_add_str(doc, root, "source_caption", r->ext.source_caption.c_str());
++    }
++    if (all || r->ext.source_lyrics != def.ext.source_lyrics) {
++        yyjson_mut_obj_add_str(doc, root, "source_lyrics", r->ext.source_lyrics.c_str());
++    }
++    if (all || r->ext.edit_n_min != def.ext.edit_n_min) {
++        yyjson_mut_obj_add_real(doc, root, "edit_n_min", r->ext.edit_n_min);
++    }
++    if (all || r->ext.edit_n_max != def.ext.edit_n_max) {
++        yyjson_mut_obj_add_real(doc, root, "edit_n_max", r->ext.edit_n_max);
++    }
++    if (all || r->ext.edit_n_avg != def.ext.edit_n_avg) {
++        yyjson_mut_obj_add_int(doc, root, "edit_n_avg", r->ext.edit_n_avg);
++    }
++    if (all || r->ext.use_cot_metas != def.ext.use_cot_metas) {
++        yyjson_mut_obj_add_bool(doc, root, "use_cot_metas", r->ext.use_cot_metas);
++    }
++    if (all || r->ext.use_cot_language != def.ext.use_cot_language) {
++        yyjson_mut_obj_add_bool(doc, root, "use_cot_language", r->ext.use_cot_language);
++    }
++
+     // LM control
+     if (all || r->lm_batch_size != def.lm_batch_size) {
+         yyjson_mut_obj_add_int(doc, root, "lm_batch_size", r->lm_batch_size);
+diff --git a/src/request.h b/src/request.h
+index 8ce72e5..5e8d3db 100644
+--- a/src/request.h
++++ b/src/request.h
+@@ -8,6 +8,29 @@
+ #include <string>
+ #include <vector>
+ 
++// Kanadeic extensions (see dit-sampler-ex.h).
++struct AceExt {
++    std::string dit_negative_prompt = "";
++    int64_t retake_seed = -1;
++    float retake_variance = 0.0f;
++    float cfg_interval_start = 0.0f;
++    float cfg_interval_end = 1.0f;
++    bool use_adg = false;
++    float velocity_norm_threshold = 0.0f;
++    float velocity_ema_factor = 0.0f;
++    std::string dcw_wavelet = "haar";
++    float repaint_injection = 0.0f;
++    int repaint_crossfade_frames = 0;
++    float repaint_wav_crossfade = 0.0f;
++    std::string source_caption = "";
++    std::string source_lyrics = "";
++    float edit_n_min = 0.0f;
++    float edit_n_max = 1.0f;
++    int edit_n_avg = 1;
++    bool use_cot_metas = true;
++    bool use_cot_language = true;
++};
++
+ struct AceRequest {
+     // text content
+     std::string caption;  // ""
+@@ -123,6 +146,8 @@ struct AceRequest {
+     // audio output: MP3 encoder bitrate in kbps. Applies only when
+     // output_format is "mp3". WAV outputs ignore this field.
+     int mp3_bitrate;  // 128
++
++    AceExt ext;
+ };
+ 
+ // Initialize all fields to defaults (matches Python GenerationParams defaults)
+diff --git a/src/task-types.h b/src/task-types.h
+index f1dd582..cef09c5 100644
+--- a/src/task-types.h
++++ b/src/task-types.h
+@@ -14,6 +14,8 @@ inline constexpr const char * TASK_REPAINT     = "repaint";
+ inline constexpr const char * TASK_LEGO        = "lego";
+ inline constexpr const char * TASK_EXTRACT     = "extract";
+ inline constexpr const char * TASK_COMPLETE    = "complete";
++inline constexpr const char * TASK_FLOW_EDIT   = "flow-edit";  // Kanadeic
++inline constexpr const char * TASK_ALIGN       = "align";      // Kanadeic
+ 
+ // Solver identifiers (DiT diffusion sampler, see src/solvers).
+ // The string is the canonical solver name resolved by solver_lookup().
+@@ -40,6 +42,7 @@ inline constexpr const char * DCW_MODE_PIX    = "pix";
+ inline constexpr const char * LM_MODE_NAME_GENERATE = "generate";
+ inline constexpr const char * LM_MODE_NAME_INSPIRE  = "inspire";
+ inline constexpr const char * LM_MODE_NAME_FORMAT   = "format";
++inline constexpr const char * LM_MODE_NAME_SCORE    = "score";  // Kanadeic
+ 
+ // Audio output format names (JSON field output_format)
+ inline constexpr const char * OUTPUT_FORMAT_MP3   = "mp3";
+@@ -66,6 +69,7 @@ inline constexpr const char * LM_UNDERSTAND_INSTRUCTION =
+ #define LM_MODE_GENERATE 0  // full: metadata + lyrics + audio codes
+ #define LM_MODE_INSPIRE  1  // inspire: metadata + lyrics only (no codes)
+ #define LM_MODE_FORMAT   2  // format: metadata + lyrics only (no codes)
++#define LM_MODE_SCORE    3  // score: PMI of the conditions given audio_codes
+ 
+ // DiT instructions (injected into text encoder cross-attention).
+ // Fixed instructions for tasks without track name.
+diff --git a/tools/ace-server.cpp b/tools/ace-server.cpp
+index 0dcaf0b..1b8efa6 100644
+--- a/tools/ace-server.cpp
++++ b/tools/ace-server.cpp
+@@ -576,6 +576,20 @@ static void lm_worker(std::shared_ptr<Job> job, std::vector<AceRequest> ace_reqs
+ 
+     // Execute and always free the ctx, success or failure: the store decides
+     // whether the underlying GPU module stays resident.
++    if (mode == LM_MODE_SCORE) {
++        std::string js;
++        int         src = ace_lm_score(ctx, ace_reqs[0], &js, server_cancel_job, (void *) &job->cancel);
++        ace_lm_free(ctx);
++        if (src != 0) {
++            job->status.store(job->cancel.load() ? JobStatus::CANCELLED : JobStatus::FAILED);
++            return;
++        }
++        job->result_body = std::move(js);
++        job->result_mime = "application/json";
++        job->status.store(JobStatus::DONE);
++        fprintf(stderr, "[Server] Job %s done (score)\n", job->id.c_str());
++        return;
++    }
+     std::vector<AceRequest> out(N);
+     int rc = ace_lm_generate(ctx, ace_reqs.data(), N, out.data(), NULL, NULL, server_cancel_job, (void *) &job->cancel,
+                              mode);
+@@ -656,6 +670,8 @@ static void handle_lm(const httplib::Request & req, httplib::Response & res) {
+         mode = LM_MODE_INSPIRE;
+     } else if (ace_reqs[0].lm_mode == LM_MODE_NAME_FORMAT) {
+         mode = LM_MODE_FORMAT;
++    } else if (ace_reqs[0].lm_mode == LM_MODE_NAME_SCORE) {
++        mode = LM_MODE_SCORE;
+     } else {
+         json_error(res, 400, "Invalid lm_mode (use: generate, inspire, format)");
+         return;
+@@ -789,6 +805,24 @@ static void synth_worker(std::shared_ptr<Job>    job,
+         return;
+     }
+ 
++    if (ace_reqs[0].task_type == TASK_ALIGN) {
++        std::string blob;
++        int         arc = ace_synth_align(ctx, &ace_reqs[0], src_interleaved, src_len,
++                                          src_latents.empty() ? nullptr : src_latents.data(), src_T_latent, &blob);
++        ace_synth_free(ctx);
++        free(src_interleaved);
++        free(ref_interleaved);
++        if (arc != 0) {
++            job->status.store(JobStatus::FAILED);
++            return;
++        }
++        job->result_body = std::move(blob);
++        job->result_mime = "application/octet-stream";
++        job->status.store(JobStatus::DONE);
++        fprintf(stderr, "[Server] Job %s done (align)\n", job->id.c_str());
++        return;
++    }
++
+     // Build the flat batch. Seeds are resolved per original request, then
+     // synth_batch_size is expanded into per-seed variants in groups[0].
+     std::vector<std::vector<AceRequest>> groups(1);
+@@ -812,6 +846,9 @@ static void synth_worker(std::shared_ptr<Job>    job,
+         for (int i = 0; i < sbs; i++) {
+             AceRequest v = r;
+             v.seed       = base_seed + i;
++            if (v.ext.retake_seed >= 0) {
++                v.ext.retake_seed += i;
++            }
+             groups[0].push_back(v);
+         }
+         off += sbs;

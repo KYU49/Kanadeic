@@ -1,0 +1,6 @@
+/target
+/engine/src
+/engine/build
+/engine/bin
+/engine/*.log
+/dist
