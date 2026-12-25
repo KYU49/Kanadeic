@@ -991,7 +991,7 @@ impl Maker {
             .flex()
             .flex_col()
             .gap(px(6.))
-            .child(ui::caption("参考にする音(声や音色をまねる)"))
+            .child(ui::caption("参考にする音(声や音色を寄せる)"))
             .child(
                 div()
                     .id("ref-drop")
@@ -1002,6 +1002,7 @@ impl Maker {
                     .child(div().flex_1().min_w_0().child(self.picks["reference"].clone()))
                     .child(ui::icon_button("ref-file", "folder-open", "ファイルから選ぶ(いくつでも)").on_click(cx.listener(|this, _, _, cx| this.pick_files(Slot::Reference, cx)))),
             )
+            .when(!names.is_empty(), |d| d.child(ui::hint(tr("声も似せたいときは、伴奏のない歌声を入れて、品質を「高品質」にします。似かたは曲ごとに違うので、何曲か作って選んでください。本人とまったく同じ声にはなりません。使うのは、合わせて 30 秒ほどです。"))))
             .children(names.into_iter().enumerate().map(|(i, (id, name))| {
                 div()
                     .flex()

@@ -348,7 +348,7 @@ pub const FIELDS: &[(&str, &str, &str)] = &[
     ("seed", "string", "乱数の種。同じ依頼と種なら同じ曲になる。「12, 34」のように曲ごとに書ける"),
     ("negative", "string", "入れたくないもの。例: 雑音、エレキギター"),
     ("title", "string", "曲名。空なら自動で付ける"),
-    ("references", "array", "雰囲気や声を似せる曲(曲の id か、音のファイルの場所)"),
+    ("references", "array", "雰囲気や声を寄せる音(曲の id か、音のファイルの場所)。声を似せたいときは、伴奏のない歌声を渡して quality を high にし、count を増やして選ぶ。同じ声になるとは限らない"),
     ("lora", "string", "使う LoRA の名前(get_status で分かる)"),
     ("lora_strength", "number", "LoRA の効き(0〜2、既定 1)"),
     ("source", "string*", "元の曲(曲の id か、音のファイルの場所)"),

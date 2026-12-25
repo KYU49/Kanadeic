@@ -114,13 +114,14 @@ impl Pcm {
 
     /// 参照用に、曲の前・中・後ろから均等に抜き出して約 30 秒にまとめる。
     pub fn reference(sources: &[Pcm]) -> Option<Pcm> {
-        let sources: Vec<&Pcm> = sources.iter().filter(|p| !p.is_empty()).collect();
+        // 標準の品質では、小さい録音のままだと声が少し寄りにくい。音量をそろえておく
+        let sources: Vec<Pcm> = sources.iter().filter(|p| !p.is_empty()).map(|p| p.normalized(-1.0)).collect();
         if sources.is_empty() {
             return None;
         }
         let each = (30.0 / sources.len() as f32).max(6.0);
         let mut out = vec![];
-        for p in sources {
+        for p in &sources {
             let total = p.seconds();
             if total <= each {
                 out.extend_from_slice(p);
@@ -350,6 +351,8 @@ mod tests {
         let p: Pcm = vec![[0.1, 0.1]; 48000 * 120].into();
         assert!((Pcm::reference(&[p.clone()]).unwrap().seconds() - 30.0).abs() < 0.01);
         assert!((Pcm::reference(&[p.clone(), p]).unwrap().seconds() - 30.0).abs() < 0.01);
+        let quiet: Pcm = vec![[0.01, 0.0]; 48000].into();
+        assert!(Pcm::reference(&[quiet]).unwrap().peak() > 0.8);
         assert!(Pcm::reference(&[]).is_none());
     }
 }

@@ -193,7 +193,8 @@ Heun(ていねい・2 倍かかる)	Heun (careful, 2x time)	Heun（精细，耗�
 歌う言語	Language	演唱语言	노래할 언어
 付けるパート(いくつでも)	Parts to add (any number)	要添加的声部（可多选）	붙일 파트(여러 개 가능)
 パート	Part	声部	파트
-参考にする音(声や音色をまねる)	Reference audio (voice and timbre)	参考音频（模仿声音和音色）	참고 음원(목소리와 음색 따라 하기)
+参考にする音(声や音色を寄せる)	Reference audio (leans toward its voice and timbre)	参考音频（使声音和音色接近）	참고 음원(목소리와 음색을 비슷하게)
+声も似せたいときは、伴奏のない歌声を入れて、品質を「高品質」にします。似かたは曲ごとに違うので、何曲か作って選んでください。本人とまったく同じ声にはなりません。使うのは、合わせて 30 秒ほどです。	To get a similar voice, add singing without backing and set the quality to High. Results differ from song to song, so make several and pick. It will not be exactly the same voice. About 30 seconds in total are used.	想让声音也相似时，请加入无伴奏的歌声，并将质量设为“高品质”。每首歌的相似程度不同，请多做几首再挑选。不会与本人的声音完全相同。合计使用约 30 秒。	목소리도 비슷하게 하려면 반주 없는 노래를 넣고 품질을 "고품질"로 하세요. 비슷한 정도는 곡마다 다르니 여러 곡을 만들어 고르세요. 본인과 완전히 같은 목소리가 되지는 않습니다. 모두 합쳐 30초 정도를 사용합니다.
 ファイルから選ぶ(いくつでも)	Choose files (any number)	从文件选择（可多选）	파일에서 선택(여러 개 가능)
 外す	Remove	移除	제거
 作り替え方	Method	方式	다시 만드는 방식
