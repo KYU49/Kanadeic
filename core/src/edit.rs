@@ -390,6 +390,15 @@ impl Doc {
         d
     }
 
+    /// i 行目の歌詞の文字を直す。その間に行が変わっていたら何もしない。
+    pub fn reword(&self, i: usize, old: &str, new: &str) -> Doc {
+        let mut d = self.clone();
+        if let Some(l) = d.lines.get_mut(i).filter(|l| l.text == old) {
+            l.text = new.into();
+        }
+        d
+    }
+
     /// 歌詞・区間・バリアントの範囲の時刻を、まとめて置き換える。
     fn retime(&mut self, f: impl Fn(f32) -> f32) {
         self.lines.iter_mut().for_each(|l| (l.start, l.end) = (f(l.start), f(l.end)));

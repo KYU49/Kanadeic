@@ -57,12 +57,14 @@ impl Shell {
                 }
                 _ => {}
             }),
-            cx.subscribe(&list, |this: &mut Self, _, e: &ListEvent, cx| match e {
+            cx.subscribe_in(&list, window, |this: &mut Self, _, e: &ListEvent, window, cx| match e {
+                ListEvent::Typed => this.focus.focus(window, cx),
                 ListEvent::Begin(t, id) => this.begin(*t, id, cx),
                 ListEvent::Reference(id) => this.maker.update(cx, |m, cx| m.add_reference(id.clone(), cx)),
                 ListEvent::Restore(id) => this.restore(id, cx),
             }),
-            cx.subscribe(&editor, |this: &mut Self, _, e: &EditorEvent, cx| match e {
+            cx.subscribe_in(&editor, window, |this: &mut Self, _, e: &EditorEvent, window, cx| match e {
+                EditorEvent::Typed => this.focus.focus(window, cx),
                 EditorEvent::Live(l) => {
                     for m in [&this.maker, &this.fixer] {
                         m.update(cx, |m, cx| m.set_live(l.as_deref().cloned(), cx));
@@ -71,6 +73,7 @@ impl Shell {
                 EditorEvent::Begin(t, id) => this.begin(*t, id, cx),
                 EditorEvent::Reference(id) => this.fixer.update(cx, |m, cx| m.add_reference(id.clone(), cx)),
                 EditorEvent::Restore(id) => this.restore(id, cx),
+                EditorEvent::Rework => this.fixer.update(cx, |m, cx| m.rework(cx)),
                 EditorEvent::Leave => this.go(Page::Make, cx),
             }),
         ];

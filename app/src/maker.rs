@@ -20,8 +20,10 @@ use kanadeic_core::pcm::Pcm;
 use kanadeic_core::request::{Request, TRACKS};
 use kanadeic_core::writer;
 use serde::{Deserialize, Serialize};
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::rc::Rc;
 
 /// 編集画面で開いている曲の今の状態。
 #[derive(Clone)]
@@ -87,6 +89,11 @@ pub struct Maker {
     preparing: bool,
     /// 欄をまるごと入れ替える前の入力
     before: Option<Desk>,
+    scroll: ScrollHandle,
+    /// 歌詞の欄がある所
+    words: Rc<Cell<Bounds<Pixels>>>,
+    /// 次に描いたら、歌詞の欄に入る
+    write: bool,
     resync: bool,
     listed: (usize, usize),
     _subs: Vec<Subscription>,
@@ -375,6 +382,9 @@ impl Maker {
             endless: false,
             preparing: false,
             before: None,
+            scroll: ScrollHandle::new(),
+            words: Default::default(),
+            write: false,
             resync: true,
             listed: (0, 0),
             _subs: subs,
@@ -488,7 +498,9 @@ impl Maker {
             self.resync = true;
         }
         let range = self.live_range();
-        if range != self.f.range || turned {
+        // 手を入れていない歌詞は、曲の側で文字が直されたら合わせる
+        let same = !self.k.filled.is_empty() && self.f.lyrics == self.k.filled;
+        if range != self.f.range || turned || same {
             self.f.range = range;
             self.fill_lyrics();
         }
@@ -599,6 +611,32 @@ impl Maker {
         self.fill_lyrics();
         self.resync = true;
         self.touched(cx);
+    }
+
+    /// 選んだ範囲の歌詞を欄に入れ、すぐ書き換えられるようにする。
+    pub fn rework(&mut self, cx: &mut Context<Self>) {
+        self.set_task(Task::Repaint, cx);
+        if !self.f.lyrics.is_empty() && self.f.lyrics != self.k.filled {
+            self.before = Some(self.desk());
+            self.f.lyrics.clear();
+        }
+        self.fill_lyrics();
+        self.write = true;
+        self.touched(cx);
+    }
+
+    /// 歌詞の欄に入り、隠れていれば見える所まで動かす。
+    fn enter_lyrics(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.areas["lyrics"].update(cx, |a, cx| a.focus(window, cx));
+        let (scroll, words) = (self.scroll.clone(), self.words.clone());
+        window.on_next_frame(move |window, _| {
+            let (all, w) = (scroll.bounds(), words.get());
+            if w.top() < all.top() || w.bottom() > all.bottom() {
+                let at = scroll.offset();
+                scroll.set_offset(point(at.x, (at.y + all.top() - w.top() + px(14.)).min(px(0.))));
+                window.refresh();
+            }
+        });
     }
 
     /// 曲を指定して、この作業を始められる状態にする。
@@ -1048,7 +1086,10 @@ impl Maker {
         let room = writer::capacity(sec);
         let crowded = (new && !auto && sec > 0.0 && writer::count(&self.f.lyrics) as f32 > room as f32 * 1.2).then_some(room);
         const TAGS: [&str; 7] = ["Intro", "Verse", "Pre-Chorus", "Chorus", "Bridge", "Guitar Solo", "Outro"];
+        let words = self.words.clone();
         div()
+            .relative()
+            .child(canvas(move |b, _, _| words.set(b), |_, _, _, _| ()).absolute().size_full())
             .flex()
             .flex_col()
             .gap(px(6.))
@@ -1374,6 +1415,9 @@ impl Render for Maker {
         if std::mem::take(&mut self.resync) {
             self.sync(window, cx);
         }
+        if std::mem::take(&mut self.write) {
+            self.enter_lyrics(window, cx);
+        }
         let task = self.f.task;
         let group = group_of(task);
         let me = cx.entity().downgrade();
@@ -1424,6 +1468,7 @@ impl Render for Maker {
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .gap_2()
                     .child(ui::button("save-form", "設定を保存", Kind::Outline).on_click(cx.listener(|this, _, _, cx| this.save_file(cx))))
                     .child(ui::button("load-form", "読み込む", Kind::Outline).on_click(cx.listener(|this, _, _, cx| this.load_file(cx))))
@@ -1442,7 +1487,14 @@ impl Render for Maker {
             .flex()
             .flex_col()
             .bg(theme::panel())
-            .child(div().flex_1().min_h_0().child(div().size_full().overflow_y_scrollbar().child(body)))
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .child(div().id("fields").size_full().flex().flex_col().overflow_y_scroll().track_scroll(&self.scroll).child(body.flex_none()))
+                    .vertical_scrollbar(&self.scroll),
+            )
             .child(self.render_footer(cx))
     }
 }

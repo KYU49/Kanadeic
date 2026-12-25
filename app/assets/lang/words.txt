@@ -626,3 +626,8 @@ BPM などを LM に任せる	Let the LM choose BPM etc.	由 LM 决定 BPM 等	B
 この曲のバリアントにする	Keep as a variant of this song	作为此歌曲的变体	이 곡의 변형으로 만들기
 切ると、別の曲になります	When off, it becomes a separate song	关闭时将成为单独的歌曲	끄면 별도의 곡이 됩니다
 前の入力に戻す	Restore previous input	恢复之前的输入	이전 입력으로 되돌리기
+ここから再生	Play from here	从这里播放	여기부터 재생
+波形で選ぶ	Select in the waveform	在波形中选择	파형에서 선택
+選んだ範囲をここまで広げる	Extend the selection to here	将选区扩展到这里	선택 범위를 여기까지 확장
+歌詞を変えて作り直す	Change the lyrics and redo	修改歌词并重做	가사를 바꿔 다시 만들기
+表示の文字だけ直す	Fix the displayed text only	仅修改显示的文字	표시된 글자만 고치기

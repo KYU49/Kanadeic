@@ -15,6 +15,8 @@ pub enum ListEvent {
     Begin(Task, String),
     Reference(String),
     Restore(String),
+    /// その場の入力欄を閉じた。キー操作を画面に戻す
+    Typed,
 }
 
 impl EventEmitter<ListEvent> for SongList {}
@@ -189,6 +191,9 @@ impl SongList {
         let sub = cx.subscribe(&input, |this: &mut Self, _, e: &InputEvent, cx| {
             if matches!(e, InputEvent::PressEnter { .. } | InputEvent::Blur) {
                 this.finish_rename(cx);
+            }
+            if matches!(e, InputEvent::PressEnter { .. }) {
+                cx.emit(ListEvent::Typed);
             }
         });
         self.rename = Some((id, input, sub));

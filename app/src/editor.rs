@@ -26,6 +26,10 @@ pub enum EditorEvent {
     Begin(Task, String),
     Reference(String),
     Restore(String),
+    /// 選んだ範囲の歌詞を書き換えて作り直す
+    Rework,
+    /// その場の入力欄を閉じた。キー操作を画面に戻す
+    Typed,
     /// 一覧へ戻る。曲は開いたまま
     Leave,
 }
@@ -110,6 +114,10 @@ pub struct Editor {
     menu: Option<Point<Pixels>>,
     /// 開いているバリアントのメニュー(位置と、何番目の範囲か)
     spot: Option<(Point<Pixels>, usize)>,
+    /// 開いている歌詞のメニュー(位置と、何行目か)
+    words: Option<(Point<Pixels>, usize)>,
+    /// 文字を直している歌詞の行(何行目か、直す前の文字)
+    typing: Option<(usize, String, Entity<InputState>, Subscription)>,
     _subs: Vec<Subscription>,
 }
 
@@ -199,6 +207,8 @@ impl Editor {
             mini: Default::default(),
             menu: None,
             spot: None,
+            words: None,
+            typing: None,
             _subs,
         };
         // 前に開いていた曲と範囲から始める
@@ -293,6 +303,8 @@ impl Editor {
                         this.sel = sel.filter(|r| r.start < r.end && r.end <= doc.len());
                         this.tool = None;
                         this.spot = None;
+                        this.words = None;
+                        this.typing = None;
                         this.note_sync = true;
                         let id = song.id.clone();
                         this.studio.update(cx, |s, _| s.load_deck(&id, pcm.clone(), true));
@@ -411,7 +423,7 @@ impl Editor {
 
     /// Esc。小窓、範囲の順に閉じ、どちらも無ければ一覧へ戻る。
     pub fn escape(&mut self, cx: &mut Context<Self>) {
-        if self.menu.take().is_none() && self.spot.take().is_none() && self.tool.take().is_none() {
+        if self.menu.take().is_none() && self.spot.take().is_none() && self.words.take().is_none() && self.tool.take().is_none() {
             if self.sel.is_none() {
                 return cx.emit(EditorEvent::Leave);
             }
@@ -544,14 +556,69 @@ impl Editor {
         cx.notify();
     }
 
+    /// 再生するものを、開いている曲にする。
+    fn hold(&mut self, cx: &mut Context<Self>) {
+        let Some(o) = self.open.as_ref().filter(|_| !self.mine(cx)) else { return };
+        let (id, pcm) = (o.song.id.clone(), o.pcm.clone());
+        self.studio.update(cx, |s, _| s.load_deck(&id, pcm, false));
+        self.apply_repeat(cx);
+    }
+
+    fn play_from(&mut self, at: usize, cx: &mut Context<Self>) {
+        if self.repeat && self.sel.as_ref().is_some_and(|r| !r.contains(&at)) {
+            self.select(None, cx);
+        }
+        self.hold(cx);
+        self.studio.update(cx, |s, cx| {
+            s.player.seek(at);
+            s.player.play();
+            cx.notify();
+        });
+    }
+
+    /// 範囲を選び、波形の見えている所に入れる。
+    fn point_at(&mut self, r: Range, cx: &mut Context<Self>) {
+        let (a, b) = (r.start as f64, r.end as f64);
+        if a < self.view.0 || b > self.view.1 {
+            let w = (self.view.1 - self.view.0).max((b - a) * 1.2);
+            self.set_view((a + b - w) / 2., w);
+        }
+        self.select(Some(r), cx);
+    }
+
+    /// 歌詞の行の文字を、その場で直し始める。
+    fn begin_typing(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(old) = self.open.as_ref().and_then(|o| o.hist.now.lines.get(i)).map(|l| l.text.clone()) else { return };
+        let input = cx.new(|cx| InputState::new(window, cx).default_value(old.clone()));
+        input.update(cx, |i, cx| i.focus(window, cx));
+        let sub = cx.subscribe(&input, |this: &mut Self, _, e: &InputEvent, cx| {
+            if matches!(e, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                this.finish_typing(cx);
+            }
+            if matches!(e, InputEvent::PressEnter { .. }) && this.typing.is_none() {
+                cx.emit(EditorEvent::Typed);
+            }
+        });
+        self.typing = Some((i, old, input, sub));
+        cx.notify();
+    }
+
+    fn finish_typing(&mut self, cx: &mut Context<Self>) {
+        // 計算が終わるまでは、書いたものを失わないよう欄を残す
+        if self.busy {
+            return;
+        }
+        let Some((i, old, input, _)) = self.typing.take() else { return };
+        let new = input.read(cx).value().trim().to_string();
+        if !new.is_empty() && new != old {
+            self.edit(None, move |d| d.reword(i, &old, &new), cx);
+        }
+        cx.notify();
+    }
+
     /// 選んでいればそこだけ、いなければ今の位置から再生する。
     pub fn play(&mut self, cx: &mut Context<Self>) {
-        let Some(o) = &self.open else { return };
-        if !self.mine(cx) {
-            let (id, pcm) = (o.song.id.clone(), o.pcm.clone());
-            self.studio.update(cx, |s, _| s.load_deck(&id, pcm, false));
-            self.apply_repeat(cx);
-        }
+        self.hold(cx);
         let (sel, repeat) = (self.sel.clone(), self.repeat);
         self.studio.update(cx, |s, cx| {
             match sel {
@@ -908,12 +975,7 @@ impl Editor {
                 if (a as f64 - b as f64).abs() <= few {
                     // ほとんど動かしていなければ、クリックとみなす
                     self.select(None, cx);
-                    if !self.mine(cx)
-                        && let Some(o) = &self.open
-                    {
-                        let (id, pcm) = (o.song.id.clone(), o.pcm.clone());
-                        self.studio.update(cx, |s, _| s.load_deck(&id, pcm, false));
-                    }
+                    self.hold(cx);
                     self.seek(a, cx);
                 } else {
                     self.select(Some(a.min(b)..a.max(b)), cx);
@@ -1026,6 +1088,7 @@ impl Editor {
                     .cursor_pointer()
                     .hover(|s| s.bg(theme::hover()))
                     .child(div().truncate().child(l.text.clone()))
+                    .on_mouse_down(MouseButton::Right, self.on_words(i, cx))
                     .on_click(cx.listener(move |this, _, _, cx| this.select(Some(r.clone()), cx))),
             )
         });
@@ -1332,6 +1395,56 @@ impl Editor {
         ))
     }
 
+    /// 歌詞の行の右クリック。
+    fn on_words(&self, i: usize, cx: &Context<Self>) -> impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static {
+        cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+            cx.stop_propagation();
+            this.words = Some((e.position, i));
+            cx.notify();
+        })
+    }
+
+    fn render_words(&self, o: &Open, cx: &Context<Self>) -> Option<AnyElement> {
+        let (at, i) = self.words?;
+        let l = o.hist.now.lines.get(i)?;
+        let r = samples(l.start)..samples(l.end).min(o.hist.now.len());
+        let item = |id: &'static str, icon: &str, label: &str, f: fn(&mut Self, Range, usize, &mut Window, &mut Context<Self>)| {
+            let r = r.clone();
+            ui::menu_item(id, icon, label).on_click(cx.listener(move |this, _, window, cx| {
+                this.words = None;
+                f(this, r.clone(), i, window, cx);
+                cx.notify();
+            }))
+        };
+        let apart = self.sel.as_ref().is_some_and(|s| r.start < s.start || r.end > s.end);
+        // 歌われていない行には、時刻が無い
+        let sung = l.sung() && r.start < r.end;
+        let list = ui::popup()
+            .w(px(240.))
+            .when(sung, |d| {
+                d.child(item("words-play", "play", "ここから再生", |this, r, _, _, cx| this.play_from(r.start, cx)))
+                    .child(item("words-pick", "scan", "波形で選ぶ", |this, r, _, _, cx| this.point_at(r, cx)))
+                    .when(apart, |d| {
+                        d.child(item("words-more", "unfold-horizontal", "選んだ範囲をここまで広げる", |this, r, _, _, cx| {
+                            let s = this.sel.clone().unwrap_or(r.clone());
+                            this.point_at(s.start.min(r.start)..s.end.max(r.end), cx);
+                        }))
+                    })
+                    .child(item("words-rework", "refresh-cw", "歌詞を変えて作り直す", |this, r, _, _, cx| {
+                        this.point_at(r, cx);
+                        cx.emit(EditorEvent::Rework);
+                    }))
+            })
+            .child(item("words-type", "pencil", "表示の文字だけ直す", |this, _, i, window, cx| this.begin_typing(i, window, cx)));
+        Some(ui::menu_at(
+            at,
+            list.on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                this.words = None;
+                cx.notify();
+            })),
+        ))
+    }
+
     /// 直している範囲に重ねる、回る印と進み具合。
     fn render_working(&self, o: &Open, cx: &Context<Self>) -> Vec<Div> {
         let s = self.studio.read(cx);
@@ -1380,10 +1493,25 @@ impl Editor {
                 .cursor_pointer()
                 .hover(|s| s.bg(theme::hover()))
                 .when(now && l.sung(), |d| d.bg(theme::picked()).font_weight(FontWeight::BOLD))
-                .when(!l.sung(), |d| d.opacity(0.5).tooltip(|w, cx| gpui_component::tooltip::Tooltip::new(tr("この行は歌われていないようです。長さを延ばすか、行を減らしてみてください")).build(w, cx)))
+                .when(self.words.is_some_and(|w| w.1 == i), |d| d.bg(theme::hover()))
+                .when(!l.sung(), |d| d.opacity(0.5))
+                // メニューにかぶらないよう、開いている間は出さない
+                .when(!l.sung() && self.words.is_none(), |d| d.tooltip(|w, cx| gpui_component::tooltip::Tooltip::new(tr("この行は歌われていないようです。長さを延ばすか、行を減らしてみてください")).build(w, cx)))
                 .child(div().w(px(44.)).flex_none().text_size(px(12.)).text_color(theme::muted()).child(if l.sung() { ui::clock1(l.start) } else { "—".into() }))
-                .child(div().flex_1().min_w_0().text_size(px(13.)).child(l.text.clone()))
-                .on_click(cx.listener(move |this, _, _, cx| this.seek(a, cx)))
+                .map(|d| match self.typing.as_ref().filter(|t| t.0 == i) {
+                    Some((_, _, input, _)) => d.child(ui::input(input).flex_1().min_w_0().capture_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| {
+                        if e.keystroke.key == "escape" {
+                            this.typing = None;
+                            cx.stop_propagation();
+                            cx.emit(EditorEvent::Typed);
+                            cx.notify();
+                        }
+                    }))),
+                    None => d
+                        .child(div().flex_1().min_w_0().text_size(px(13.)).child(l.text.clone()))
+                        .on_mouse_down(MouseButton::Right, self.on_words(i, cx))
+                        .on_click(cx.listener(move |this, _, _, cx| this.seek(a, cx))),
+                })
         });
         let lyrics = div().flex_1().min_w_0().h_full().flex().flex_col().gap(px(6.)).child(ui::caption("歌詞")).child(
             div().flex_1().min_h_0().child(div().size_full().overflow_y_scrollbar().child(if s.is_instrumental() {
@@ -1563,5 +1691,6 @@ impl Render for Editor {
             .child(self.render_info(o, cx))
             .children(menu)
             .children(self.render_spot(o, cx))
+            .children(self.render_words(o, cx))
     }
 }
