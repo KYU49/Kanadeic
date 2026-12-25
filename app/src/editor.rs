@@ -104,7 +104,7 @@ const NUMS: &[(&str, NumSpec, f32)] = &[
     ("treble", spec("高音", (-12., 12.), 0.5).unit("dB"), 0.),
     ("tempo", spec("速さ", (0.5, 2.), 0.01).unit("倍"), 1.),
     ("pitch", spec("音の高さ", (-12., 12.), 1.).unit("半音"), 0.),
-    ("silence", spec("長さ", (0.1, 20.), 0.1).unit("秒"), 1.),
+    ("silence", spec("無音の長さ", (0.1, 20.), 0.1).unit("秒"), 1.),
 ];
 
 fn secs(n: usize) -> f32 {
@@ -129,8 +129,7 @@ impl Editor {
         let mut nums = HashMap::new();
         for (key, s, v) in NUMS {
             let v = k.nums.get(*key).unwrap_or(v);
-            let s = NumSpec { label: s.label, unit: s.unit, zero: s.zero, range: s.range, step: s.step };
-            nums.insert(*key, cx.new(|cx| Num::new(s, *v, window, cx)));
+            nums.insert(*key, cx.new(|cx| Num::new(*s, *v, window, cx)));
         }
         let note = cx.new(|cx| InputState::new(window, cx).placeholder(tr("ひとことメモ")));
         let _subs = vec![
@@ -1110,7 +1109,7 @@ impl Editor {
             }
             Tool::Tone => row.child(n("bass")).child(n("treble")),
             Tool::Stretch => row.child(n("tempo")).child(n("pitch")),
-            Tool::Silence => row.child(n("silence")).child(ui::hint(tr("今の位置に入れます"))),
+            Tool::Silence => row.child(n("silence")),
         };
         row.child(ui::button("apply-tool", if whole { "曲全体に掛ける" } else { "掛ける" }, Kind::Primary).on_click(cx.listener(move |s, _, _, cx| s.apply_tool(t, cx))))
     }
@@ -1225,7 +1224,12 @@ impl Editor {
             .px(px(12.))
             .flex_none()
             .child(ui::icon_button("back", "arrow-left", "一覧へ戻る (Esc)").on_click(cx.listener(|_, _, _, cx| cx.emit(EditorEvent::Close))))
-            .child(div().truncate().text_size(px(17.)).font_weight(FontWeight::BOLD).child(o.song.title.clone()))
+            .child(
+                ui::DragSong { id: id.clone(), title: o.song.title.clone().into() }
+                    .on(ui::full("song-title", o.song.title.clone()).cursor_grab())
+                    .text_size(px(17.))
+                    .font_weight(FontWeight::BOLD),
+            )
             .child(ui::hint(ui::clock1(o.hist.now.seconds())))
             .when_some(sel, |d, s| d.child(div().px(px(8.)).py(px(2.)).rounded(px(4.)).bg(theme::picked()).text_size(px(12.5)).text_color(theme::accent()).child(s)))
             .when(self.busy, |d| d.child(ui::hint(tr("計算中…"))))
@@ -1309,7 +1313,7 @@ impl Render for Editor {
                         this.menu = None;
                         cx.notify();
                     }))
-                    .child(ui::hint(tr(if self.sel.is_some() { "選んだ範囲だけを書き出します" } else { "曲全体を書き出します" })).p(px(6.)))
+                    .child(ui::hint(tr(if self.sel.is_some() { "選んだ範囲" } else { "曲全体" })).p(px(6.)))
                     .children(export::FORMATS.iter().enumerate().map(|(i, (name, f))| {
                         let f = *f;
                         ui::menu_item(("export-as", i), "file-music", name).on_click(cx.listener(move |this, _, _, cx| this.export_now(f, cx)))

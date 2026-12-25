@@ -13,6 +13,7 @@ mod settings_view;
 mod shell;
 mod studio;
 mod theme;
+mod tips;
 mod train_view;
 mod transport;
 mod ui;

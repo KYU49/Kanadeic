@@ -42,20 +42,6 @@ impl Task {
         }
     }
 
-    pub fn hint(self) -> &'static str {
-        match self {
-            Task::New => "説明と歌詞から曲を作ります。",
-            Task::Cover => "元の曲の流れを保ったまま、別の声や編成で作り直します。",
-            Task::Remix => "元の曲の音をもとに、新しい雰囲気へ大きく作り変えます。",
-            Task::Extend => "元の曲の前や後ろに、続きを作ってつなげます。",
-            Task::Repaint => "選んだ範囲だけを、指定した歌詞で作り直します。",
-            Task::Restyle => "選んだ範囲(選ばなければ全体)を、別の雰囲気に変えます。",
-            Task::Complete => "歌だけの音に伴奏を、伴奏だけの音に歌などを付けます。",
-            Task::AddPart => "元の曲に合うパートを 1 つ作ります。範囲を選ぶと、その間だけに足します。",
-            Task::Extract => "元の曲から、選んだパートの音だけを取り出します。分かれ方は毎回変わるので、曲数を増やして良いものを選べます。",
-        }
-    }
-
     pub fn needs_source(self) -> bool {
         self != Task::New
     }
@@ -932,7 +918,7 @@ impl Form {
         self.auto_lyrics = false;
         self.voice = if r.lyrics.trim() == INSTRUMENTAL { Voice::None } else { Voice::Any };
         self.negative = if r.dit_negative_prompt.is_empty() { r.lm_negative_prompt.clone() } else { r.dit_negative_prompt.clone() };
-        self.language = r.vocal_language.clone();
+        self.language = known(&r.vocal_language);
         self.auto_length = r.duration <= 0.0;
         if !self.auto_length {
             self.duration = r.duration.round();
@@ -1064,6 +1050,11 @@ pub const TAGS: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
 ];
+
+/// 言語を読み取れなかったとき、モデルは unknown と答える。欄では「自動」にする。
+pub fn known(language: &str) -> String {
+    if language == "unknown" { String::new() } else { language.into() }
+}
 
 pub const LANGUAGES: &[(&str, &str)] = &[
     ("", "自動"), ("ja", "日本語"), ("en", "英語"), ("zh", "中国語"), ("yue", "広東語"), ("ko", "韓国語"), ("es", "スペイン語"),

@@ -207,13 +207,13 @@ impl Maker {
             k.source = k.source.filter(|id| s.song(id).is_some());
             k.refs.retain(|id| s.song(id).is_some());
             k.tag_group = k.tag_group.min(form::TAGS.len() - 1);
+            f.language = form::known(&f.language);
         }
         let mut subs = vec![];
         let mut nums = HashMap::new();
         for (key, s) in NUMS {
-            let s = NumSpec { label: s.label, unit: s.unit, zero: s.zero, range: s.range, step: s.step };
             let v = *num_ref(&mut f, key);
-            let n = cx.new(|cx| Num::new(s, v, window, cx));
+            let n = cx.new(|cx| Num::new(*s, v, window, cx));
             subs.push(cx.subscribe(&n, move |this: &mut Self, _, e: &Changed<f32>, cx| {
                 *num_ref(&mut this.f, key) = e.0;
                 this.touched(cx);
@@ -222,13 +222,13 @@ impl Maker {
         }
         let mut inputs = HashMap::new();
         for (key, hold) in [
-            ("title", "空なら自動で付けます"),
+            ("title", "自動"),
             ("negative", "例: 雑音、叫び声、エレキギター"),
-            ("seeds", "空なら毎回変わります。例: 12, 34"),
+            ("seeds", "例: 12, 34"),
             ("timesteps", "例: 0.97,0.76,0.5,0.28,0"),
-            ("retake_seed", "空なら自動"),
-            ("lm_seed", "空なら曲の seed と同じ"),
-            ("codes", "音声コード(空なら LM が作ります)"),
+            ("retake_seed", "自動"),
+            ("lm_seed", "曲の seed と同じ"),
+            ("codes", "自動"),
         ] {
             let v = text_ref(&mut f, key).clone();
             let i = cx.new(|cx| InputState::new(window, cx).default_value(v).placeholder(tr(hold)));
@@ -242,10 +242,10 @@ impl Maker {
         }
         let mut areas = HashMap::new();
         for (key, rows, hold) in [
-            ("caption", (3, 8), "どんな曲にしたいか、自由に書いてください"),
-            ("lyrics", (6, 18), "[Verse]\n1 行ずつ歌詞を書きます\n\n[Chorus]\n見出しで曲の構成を決められます"),
-            ("source_caption", (2, 6), "空なら、曲に付いている説明を使います"),
-            ("source_lyrics", (2, 10), "空なら、曲に付いている歌詞を使います"),
+            ("caption", (3, 8), "例: 夏の夜、軽快なギターのポップス"),
+            ("lyrics", (6, 18), "[Verse]\n…\n\n[Chorus]\n…"),
+            ("source_caption", (2, 6), "元の曲のまま"),
+            ("source_lyrics", (2, 10), "元の曲のまま"),
         ] {
             let v = text_ref(&mut f, key).clone();
             let a = cx.new(|cx| {
@@ -505,7 +505,7 @@ impl Maker {
         }
         if kind == Assist::Read {
             self.f.voice = if words { Voice::Any } else { Voice::None };
-            self.f.language = r.vocal_language.clone();
+            self.f.language = form::known(&r.vocal_language);
         }
         if matches!(kind, Assist::Draft | Assist::Read) {
             self.f.bpm = r.bpm as f32;
@@ -752,7 +752,7 @@ impl Maker {
             .flex()
             .items_center()
             .gap(px(10.))
-            .child(div().w(px(96.)).flex_none().text_size(px(12.5)).child(tr(label)))
+            .child(ui::label(label).w(px(96.)).flex_none().text_size(px(12.5)))
             .child(div().flex_1().min_w_0().child(self.picks[key].clone()))
     }
 
@@ -761,7 +761,7 @@ impl Maker {
             .flex()
             .items_center()
             .gap(px(10.))
-            .child(div().w(px(96.)).flex_none().text_size(px(12.5)).child(tr(label)))
+            .child(ui::label(label).w(px(96.)).flex_none().text_size(px(12.5)))
             .child(div().flex_1().min_w_0().child(ui::input(&self.inputs[key])))
     }
 
@@ -789,42 +789,46 @@ impl Maker {
         self.touched(cx);
     }
 
-    fn render_source(&self, cx: &Context<Self>) -> Div {
-        let total = self.k.source.as_ref().and_then(|id| self.studio.read(cx).song(id)).map(|s| s.duration);
-        let drop = theme::picked();
+    /// 曲や音のファイルを落とせる欄。
+    fn drop_zone(&self, id: &'static str, slot: Slot, cx: &Context<Self>) -> Stateful<Div> {
+        let lit = theme::picked();
         div()
+            .id(id)
             .flex()
             .flex_col()
             .gap(px(6.))
+            .m(px(-6.))
+            .p(px(6.))
+            .rounded(px(8.))
+            .drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(lit))
+            .drag_over::<ui::DragSong>(move |s, _, _, _| s.bg(lit))
+            .on_drop(cx.listener(move |this, p: &ExternalPaths, _, cx| {
+                let n = if slot == Slot::Source { 1 } else { usize::MAX };
+                this.take_files(slot, p.paths().iter().take(n).cloned().collect(), cx)
+            }))
+            .on_drop(cx.listener(move |this, s: &ui::DragSong, _, cx| this.choose(slot, s.id.clone(), cx)))
+    }
+
+    fn render_source(&self, cx: &Context<Self>) -> Stateful<Div> {
+        let total = self.k.source.as_ref().and_then(|id| self.studio.read(cx).song(id)).map(|s| s.duration);
+        self.drop_zone("source-drop", Slot::Source, cx)
             .child(ui::caption("元の曲"))
             .child(
                 div()
-                    .id("source-drop")
                     .flex()
                     .gap(px(6.))
-                    .drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(drop))
-                    .on_drop(cx.listener(|this, p: &ExternalPaths, _, cx| this.take_files(Slot::Source, p.paths().iter().take(1).cloned().collect(), cx)))
                     .child(div().flex_1().min_w_0().child(self.picks["source"].clone()))
                     .child(ui::icon_button("source-file", "folder-open", "ファイルから選ぶ").on_click(cx.listener(|this, _, _, cx| this.pick_files(Slot::Source, cx)))),
             )
-            .when(self.f.task.uses_range(), |d| {
-                let text = match (self.f.range, total) {
-                    (Some((a, b)), _) => trf("範囲: {} 〜 {}", &[&ui::clock1(a), &ui::clock1(b)]),
-                    (None, Some(_)) if self.f.task == Task::Restyle => tr("範囲を選ばなければ、曲全体を変えます"),
-                    (None, Some(_)) if self.f.task == Task::AddPart => tr("範囲を選ばなければ、曲全体に足します"),
-                    (None, Some(_)) => tr("曲を開いて、波形の上をドラッグして範囲を選んでください"),
-                    _ => tr("先に曲を選んでください"),
-                };
-                d.child(ui::hint(text))
+            .when(self.f.task.uses_range() && total.is_some(), |d| {
+                d.child(match self.f.range {
+                    Some((a, b)) => ui::hint(trf("範囲: {} 〜 {}", &[&ui::clock1(a), &ui::clock1(b)])),
+                    None => ui::label(if self.f.task == Task::Repaint { "範囲: 未選択" } else { "範囲: 曲全体" }).text_size(px(12.)).text_color(theme::muted()),
+                })
             })
     }
 
     fn render_caption(&self, cx: &Context<Self>) -> Div {
-        let hold = match self.f.task {
-            Task::New => "",
-            Task::Restyle => "変えたあとの雰囲気を書きます",
-            _ => "空なら、元の曲の説明をそのまま使います",
-        };
         let (_, tags) = form::TAGS[self.k.tag_group];
         div()
             .flex()
@@ -851,7 +855,6 @@ impl Maker {
                     .child(ui::icon_button("polish", "wand-sparkles", "説明をくわしく書き直す").on_click(cx.listener(|this, _, _, cx| this.assist(Assist::Caption, cx)))),
             )
             .child(self.area("caption"))
-            .when(!hold.is_empty(), |d| d.child(ui::hint(tr(hold))))
             .child(div().flex().gap(px(12.)).children(form::TAGS.iter().enumerate().map(|(i, (name, _))| {
                 let on = i == self.k.tag_group;
                 div()
@@ -897,7 +900,7 @@ impl Maker {
                 .ok();
             }))
             .when(self.f.task == Task::New && self.f.voice != Voice::None, |d| {
-                d.child(self.toggle("vocals-only", "伴奏なし(歌声だけにする)", self.f.vocals_only, cx, |f, v| f.vocals_only = v))
+                d.child(self.toggle("vocals-only", "伴奏なし", self.f.vocals_only, cx, |f, v| f.vocals_only = v))
             })
     }
 
@@ -938,36 +941,34 @@ impl Maker {
                     ui::chip(("lyric-tag", i), t, false).on_click(cx.listener(move |this, _, _, cx| this.append("lyrics", &format!("[{t}]\n"), "\n\n", cx)))
                 })))
             })
-            .when_some(crowded, |d, n| d.child(ui::hint(trf("この長さで歌えるのは {} 行くらいです。多いと、飛ばされる行が出ます", &[&n.to_string()]))))
+            .when_some(crowded, |d, n| d.child(ui::hint(trf("歌詞が多すぎます(目安 {} 行)", &[&n.to_string()]))))
             .child(self.pick("歌う言語", "language"))
     }
 
     fn render_length(&self, cx: &Context<Self>) -> Div {
         let me = cx.entity().downgrade();
         let f = &self.f;
-        let note = if f.seconds() > 0.0 {
-            trf("説明に書かれたとおり、{} にします", &[&ui::clock(f.seconds())])
-        } else if f.voice == Voice::None {
-            tr("説明に合わせて、モデルが長さを決めます")
-        } else if f.auto_lyrics || f.lyrics.trim().is_empty() {
-            tr("書いた歌詞を全部歌える長さにします。歌い残しがあれば、少し長くして作り直します")
+        // 歌詞から分かるときだけ、見込みの長さを添える
+        let sec = if f.seconds() > 0.0 {
+            f.seconds()
+        } else if f.voice == Voice::None || f.auto_lyrics || f.lyrics.trim().is_empty() {
+            0.0
         } else {
-            let sec = writer::span(&f.lyrics, f.bpm as i32, &f.time);
-            trf("この歌詞なら {} くらいです。歌い残しがあれば、少し長くして作り直します", &[&ui::clock(sec)])
+            writer::span(&f.lyrics, f.bpm as i32, &f.time)
         };
         div()
             .flex()
             .flex_col()
             .gap(px(6.))
-            .child(ui::caption("長さ"))
-            .child(ui::segments("length", &[(true, "自動(歌詞を全部歌う)"), (false, "秒数を決める")], f.auto_length, move |v, _, cx| {
+            .child(div().flex().justify_between().child(ui::caption("曲の長さ")).when(f.auto_length && sec > 0.0, |d| d.child(ui::hint(trf("約 {}", &[&ui::clock(sec)])))))
+            .child(ui::segments("length", &[(true, "自動"), (false, "秒数を決める")], f.auto_length, move |v, _, cx| {
                 me.update(cx, |this, cx| {
                     this.f.auto_length = v;
                     this.touched(cx);
                 })
                 .ok();
             }))
-            .child(if f.auto_length { ui::hint(note).into_any_element() } else { self.num("duration").into_any_element() })
+            .when(!f.auto_length, |d| d.child(self.num("duration")))
     }
 
     fn render_tracks(&self, cx: &Context<Self>) -> Div {
@@ -976,7 +977,7 @@ impl Maker {
             .flex()
             .flex_col()
             .gap(px(6.))
-            .child(ui::caption(if many { "付けるパート(いくつでも)" } else { "パート" }))
+            .child(ui::caption(if many { "付けるパート" } else { "パート" }))
             .child(div().flex().flex_wrap().gap(px(5.)).children(TRACKS.iter().enumerate().map(|(i, (id, label))| {
                 let on = self.f.tracks.iter().any(|t| t == id);
                 ui::chip(("track", i), label, on).on_click(cx.listener(move |this, _, _, cx| {
@@ -992,28 +993,20 @@ impl Maker {
             })))
     }
 
-    fn render_refs(&self, cx: &Context<Self>) -> Div {
-        let drop = theme::picked();
+    fn render_refs(&self, cx: &Context<Self>) -> Stateful<Div> {
         let names: Vec<(String, String)> = {
             let s = self.studio.read(cx);
             self.k.refs.iter().map(|id| (id.clone(), s.song(id).map_or_else(|| "?".into(), |s| s.title.clone()))).collect()
         };
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(6.))
-            .child(ui::caption("参考にする音(声や音色を寄せる)"))
+        self.drop_zone("ref-drop", Slot::Reference, cx)
+            .child(ui::caption("参考にする音"))
             .child(
                 div()
-                    .id("ref-drop")
                     .flex()
                     .gap(px(6.))
-                    .drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(drop))
-                    .on_drop(cx.listener(|this, p: &ExternalPaths, _, cx| this.take_files(Slot::Reference, p.paths().to_vec(), cx)))
                     .child(div().flex_1().min_w_0().child(self.picks["reference"].clone()))
                     .child(ui::icon_button("ref-file", "folder-open", "ファイルから選ぶ(いくつでも)").on_click(cx.listener(|this, _, _, cx| this.pick_files(Slot::Reference, cx)))),
             )
-            .when(!names.is_empty(), |d| d.child(ui::hint(tr("声も似せたいときは、伴奏のない歌声を入れて、品質を「高品質」にします。似かたは曲ごとに違うので、何曲か作って選んでください。本人とまったく同じ声にはなりません。使うのは、合わせて 30 秒ほどです。"))))
             .children(names.into_iter().enumerate().map(|(i, (id, name))| {
                 div()
                     .flex()
@@ -1023,7 +1016,7 @@ impl Maker {
                     .rounded(px(5.))
                     .bg(theme::raised())
                     .text_size(px(12.5))
-                    .child(div().flex_1().min_w_0().truncate().child(name))
+                    .child(ui::full(("ref-name", i), name).flex_1())
                     .child(ui::icon_button(("ref-remove", i), "x", "外す").on_click(cx.listener(move |this, _, _, cx| {
                         this.k.refs.retain(|r| *r != id);
                         this.touched(cx);
@@ -1036,18 +1029,15 @@ impl Maker {
         match self.f.task {
             Task::Cover => d
                 .child(self.num("cover"))
-                .child(self.num("cover_keep"))
-                .child(ui::hint(tr("元のメロディが崩れるときは「元の音を残す量」を 0.1〜0.25 にします。上げるほど元の曲そのものに近づきます"))),
+                .child(self.num("cover_keep")),
             Task::Remix => d
                 .child(self.num("remix"))
-                .child(self.num("remix_follow"))
-                .child(ui::hint(tr("「元の流れの強さ」を下げると、後半の仕上げを新しい説明に任せます"))),
+                .child(self.num("remix_follow")),
             Task::Repaint => d.child(self.pick("作り替え方", "repaint_mode")).when(self.f.repaint_mode == "balanced", |d| d.child(self.num("repaint"))),
             Task::Extend => d.child(self.num("extend")).child(self.num("overlap")),
             Task::Restyle => d.child(self.num("restyle")).when(self.f.restyle_flow, |d| {
                 d.child(self.num("restyle_from"))
                     .child(self.num("restyle_avg"))
-                    .child(ui::hint(tr("「変え始める位置」を上げるほど、元の曲に近づきます(目安は 0.05〜0.2)。「ならす回数」を増やすと安定しますが、その分だけ遅くなります")))
                     .child(ui::field("元の曲の説明", self.area("source_caption")))
                     .child(ui::field("元の曲の歌詞", self.area("source_lyrics")))
                     .child(div().flex().child(ui::button("copy-source", "元の曲から写す", Kind::Outline).on_click(cx.listener(|this, _, _, cx| this.copy_source(cx)))))
@@ -1073,7 +1063,7 @@ impl Maker {
                     .h(px(36.))
                     .cursor_pointer()
                     .child(ui::icon(if open { "chevron-down" } else { "chevron-right" }, theme::muted()).size(px(14.)))
-                    .child(div().text_size(px(13.)).font_weight(FontWeight::MEDIUM).child(tr(title)))
+                    .child(ui::label(title).text_size(px(13.)).font_weight(FontWeight::MEDIUM))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         let o = this.k.open.entry(key.into()).or_default();
                         *o = !*o;
@@ -1089,7 +1079,7 @@ impl Maker {
             .flex()
             .flex_col()
             .child(self.fold("fold-music", "テンポ・キー・拍子", cx, |d| d.child(self.num("bpm")).child(self.pick("キー", "key")).child(self.pick("拍子", "time"))))
-            .child(self.fold("fold-lora", "LoRA(学習した個性)", cx, |d| d.child(self.pick("LoRA", "adapter")).when(!self.f.adapter.is_empty(), |d| d.child(self.num("adapter")))))
+            .child(self.fold("fold-lora", "LoRA", cx, |d| d.child(self.pick("LoRA", "adapter")).when(!self.f.adapter.is_empty(), |d| d.child(self.num("adapter")))))
             .child(self.fold("fold-finish", "仕上げ", cx, |d| {
                 d.child(self.toggle("normalize", "音量をそろえる", a.normalize, cx, |f, v| f.adv.normalize = v))
                     .when(a.normalize, |d| d.child(self.num("norm_db")))
@@ -1105,7 +1095,7 @@ impl Maker {
                     .child(self.line("時刻の指定", "timesteps"))
                     .child(self.num("cfg_start"))
                     .child(self.num("cfg_end"))
-                    .child(self.toggle("adg", "ADG を使う(base / sft)", a.adg, cx, |f, v| f.adv.adg = v))
+                    .child(self.toggle("adg", "ADG を使う", a.adg, cx, |f, v| f.adv.adg = v))
                     .child(self.num("norm"))
                     .child(self.num("ema"))
                     .child(self.pick("DCW 補正", "dcw"))
@@ -1139,7 +1129,6 @@ impl Maker {
                             .child(ui::button("encode-file", "ファイルから作る", Kind::Outline).on_click(cx.listener(|this, _, _, cx| this.encode_file(cx))))
                             .child(ui::button("read-codes", "説明と歌詞を読み取る", Kind::Outline).on_click(cx.listener(|this, _, _, cx| this.read_codes(cx)))),
                     )
-                    .child(ui::hint(tr("音声コードは、曲の設計図を数字で書いたものです。入れておくと、その設計図のとおりに作ります。「設計図の強さ」を下げると、後半の仕上げを自由に作ります")))
             }))
     }
 
@@ -1185,7 +1174,7 @@ impl Maker {
                 .ok();
             }))
             .child(ui::hint(note).truncate())
-            .when(applies, |d| d.child(self.toggle("apply", "結果をこの曲に反映する(戻せます)", self.f.apply, cx, |f, v| f.apply = v)))
+            .when(applies, |d| d.child(self.toggle("apply", "結果をこの曲に反映する", self.f.apply, cx, |f, v| f.apply = v)))
             .when(!(applies && self.f.apply), |d| d.child(self.num("count")).child(self.line("seed", "seeds")))
             .child(
                 div()
@@ -1274,8 +1263,7 @@ impl Render for Maker {
                         d.child(div().flex().flex_wrap().gap(px(5.)).children(GROUPS[group].iter().enumerate().map(|(i, t)| {
                             ui::chip(("task", i), t.label(), *t == task).on_click(cx.listener(move |this, _, _, cx| this.set_task(*t, cx)))
                         })))
-                    })
-                    .child(ui::hint(tr(task.hint()))),
+                    }),
             )
             .when(task.needs_source(), |d| d.child(self.render_source(cx)))
             .when(task == Task::Extend, |d| {
@@ -1289,7 +1277,7 @@ impl Render for Maker {
                 }))
             })
             .when(task == Task::Restyle, |d| {
-                d.child(self.toggle("flow", "元の流れをよく保つ(sft / base を使う・遅い)", self.f.restyle_flow, cx, |f, v| f.restyle_flow = v))
+                d.child(self.toggle("flow", "元の流れをよく保つ", self.f.restyle_flow, cx, |f, v| f.restyle_flow = v))
             })
             .when(group == 2, |d| d.child(self.render_tracks(cx)))
             .when(matches!(task, Task::Cover | Task::Remix | Task::Repaint | Task::Extend | Task::Restyle), |d| d.child(self.render_task(cx)))

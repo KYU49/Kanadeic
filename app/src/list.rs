@@ -249,7 +249,7 @@ impl SongList {
         let (a, b, c, d, e, f, g) = (id(s), id(s), id(s), id(s), id(s), id(s), id(s));
         let title: AnyElement = match &self.rename {
             Some((r, input, _)) if *r == s.id => div().w(px(280.)).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(ui::input(input)).into_any_element(),
-            _ => div().truncate().font_weight(FontWeight::BOLD).text_size(px(14.)).child(s.title.clone()).into_any_element(),
+            _ => ui::full(("title", i), s.title.clone()).font_weight(FontWeight::BOLD).text_size(px(14.)).into_any_element(),
         };
         let sub = if s.is_instrumental() { if s.prompt.is_empty() { s.request.caption.clone() } else { s.prompt.clone() } } else { s.request.lyrics.lines().filter(|l| !l.trim().is_empty() && !l.starts_with('[')).take(3).collect::<Vec<_>>().join(" / ") };
         div()
@@ -299,6 +299,7 @@ impl SongList {
                         this.studio.update(cx, |s, cx| s.play_song(&c, cx));
                     })),
             )
+            .when(self.rename.as_ref().is_none_or(|r| r.0 != s.id), |d| ui::DragSong { id: s.id.clone(), title: s.title.clone().into() }.on(d))
             .child(thumbnail(s.wave.clone(), if deck { pos } else { 0.0 }).w(px(150.)).h(px(34.)).flex_none())
             .child(div().flex_1().min_w_0().flex().flex_col().gap(px(3.)).child(title).child(ui::hint(sub).truncate()))
             .child(div().w(px(104.)).flex_none().child(ui::hint(tr(&s.origin)).truncate()))
@@ -483,11 +484,6 @@ impl Render for SongList {
             .child(self.header(count, cx))
             .child(self.jobs(cx))
             .child(if count == 0 {
-                let (a, b) = if empty {
-                    ("まだ曲がありません", "左の欄に作りたい曲を書いて「作る」を押すか、音のファイルをここへ落としてください。")
-                } else {
-                    ("見つかりません", "探す言葉や、お気に入りの絞り込みを変えてみてください。")
-                };
                 div()
                     .flex_1()
                     .flex()
@@ -495,8 +491,7 @@ impl Render for SongList {
                     .items_center()
                     .justify_center()
                     .gap_2()
-                    .child(div().text_size(px(17.)).font_weight(FontWeight::BOLD).child(tr(a)))
-                    .child(ui::hint(tr(b)))
+                    .child(ui::hint(tr(if empty { "まだ曲がありません" } else { "見つかりません" })))
                     .into_any_element()
             } else {
                 uniform_list(

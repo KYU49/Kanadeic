@@ -1,6 +1,6 @@
 //! 画面の共通部品。同じ役割のものを画面ごとに作らず、ここにあるものを使うか広げる。
 
-use crate::{ime, lang::tr, theme};
+use crate::{ime, lang::tr, theme, tips};
 use gpui::{prelude::*, *};
 use gpui_component::{
     Disableable, IndexPath, Sizable,
@@ -36,7 +36,7 @@ pub fn tinted_button(id: impl Into<ElementId>, name: &str, color: Hsla, tip: &st
         .hover(|s| s.bg(theme::hover()))
         .active(|s| s.bg(theme::line()))
         .child(icon(name, color))
-        .when(!tip.is_empty(), |d| d.tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx)))
+        .when(!tip.is_empty(), |d| d.tooltip(balloon(tip)))
 }
 
 /// 使えないときは薄くして押せなくする。
@@ -53,7 +53,7 @@ pub enum Kind {
 }
 
 pub fn button(id: impl Into<ElementId>, label: &str, kind: Kind) -> Button {
-    let b = Button::new(id).small().label(tr(label));
+    let b = Button::new(id).small().label(tr(label)).when_some(tips::of(label), |b, t| b.tooltip(tr(t)));
     match kind {
         Kind::Quiet => b.ghost(),
         Kind::Outline => b.outline(),
@@ -82,6 +82,7 @@ pub fn chip(id: impl Into<ElementId>, label: &str, on: bool) -> Stateful<Div> {
             }
         })
         .child(tr(label))
+        .when_some(tips::of(label), |d, t| d.tooltip(balloon(tr(t))))
 }
 
 /// 横に並んだ中から 1 つを選ぶ。
@@ -121,11 +122,76 @@ pub fn field(label: &str, child: impl IntoElement) -> Div {
     div().flex().flex_col().gap(px(5.)).w_full().child(caption(label)).child(child)
 }
 
-pub fn caption(label: &str) -> Div {
-    div().text_size(px(12.5)).font_weight(FontWeight::MEDIUM).text_color(theme::ink()).child(tr(label))
+pub fn caption(text: &str) -> Div {
+    label(text).text_size(px(12.5)).font_weight(FontWeight::MEDIUM).text_color(theme::ink())
 }
 
-/// 説明の小さな文字。
+/// 見出しの文字。`tips` に説明があれば、ポインターを置いたときだけ見せる。
+pub fn label(text: &str) -> Div {
+    let d = div().flex();
+    match tips::of(text) {
+        Some(t) => d.child(div().id(SharedString::from(text.to_string())).min_w_0().child(tr(text)).tooltip(balloon(tr(t)))),
+        None => d.child(tr(text)),
+    }
+}
+
+/// 吹き出し。長い説明は折り返す。
+fn balloon(text: SharedString) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+    move |w, cx| Tooltip::new(text.clone()).when(width(&text) > 56, |t| t.w(px(360.)).py(px(6.))).build(w, cx)
+}
+
+/// 文字の幅(全角を 2 と数える)。
+fn width(text: &str) -> usize {
+    text.chars().map(|c| if c.is_ascii() { 1 } else { 2 }).sum()
+}
+
+/// 1 行に収まらない分は省き、ポインターを置くと全部を見せる文字。
+pub fn full(id: impl Into<ElementId>, text: impl Into<SharedString>) -> Stateful<Div> {
+    let text: SharedString = text.into();
+    let tip = text.clone();
+    div().id(id).min_w_0().truncate().child(text).when(!tip.is_empty(), |d| d.tooltip(balloon(tip)))
+}
+
+/// つかんで運んでいる曲。
+#[derive(Clone)]
+pub struct DragSong {
+    pub id: String,
+    pub title: SharedString,
+}
+
+impl DragSong {
+    /// これを曲として、つかんで運べるようにする。
+    pub fn on(self, d: Stateful<Div>) -> Stateful<Div> {
+        d.on_drag(self, |s, at, _, cx| cx.new(|_| Ghost(s.title.clone(), at)))
+    }
+}
+
+/// 運んでいる間、ポインターのそばに出す札。
+struct Ghost(SharedString, Point<Pixels>);
+
+impl Render for Ghost {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        // 札の原点はつかんだ物の左上になるので、つかんだ所までずらす
+        div().pl(self.1.x + px(12.)).pt(self.1.y + px(8.)).child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .max_w(px(300.))
+                .px(px(10.))
+                .py(px(6.))
+                .rounded(px(6.))
+                .shadow_lg()
+                .bg(theme::accent())
+                .text_color(theme::raised())
+                .text_size(px(13.))
+                .child(icon("music", theme::raised()))
+                .child(div().truncate().child(self.0.clone())),
+        )
+    }
+}
+
+/// 状態を伝える小さな文字。使い方の説明には使わない(`tips` に書く)。
 pub fn hint(text: impl Into<SharedString>) -> Div {
     div().text_size(px(12.)).line_height(px(18.)).text_color(theme::muted()).child(text.into())
 }
@@ -137,7 +203,7 @@ pub fn toggle(id: impl Into<ElementId>, label: &str, on: bool, f: impl Fn(&bool,
         .justify_between()
         .gap_2()
         .min_h(px(26.))
-        .child(div().text_size(px(12.5)).min_w_0().child(tr(label)))
+        .child(self::label(label).text_size(px(12.5)).min_w_0())
         .child(Switch::new(id).small().checked(on).on_click(f))
 }
 
@@ -206,6 +272,7 @@ pub struct Num {
 pub struct Changed<T>(pub T);
 impl EventEmitter<Changed<f32>> for Num {}
 
+#[derive(Clone, Copy)]
 pub struct NumSpec {
     pub label: &'static str,
     pub unit: &'static str,
@@ -320,7 +387,7 @@ impl Render for Num {
             .gap(px(10.))
             .h(px(30.))
             .w_full()
-            .child(div().w(px(96.)).flex_none().text_size(px(12.5)).line_height(px(15.)).child(tr(self.label)))
+            .child(label(self.label).w(px(96.)).flex_none().text_size(px(12.5)).line_height(px(15.)))
             .child(div().flex_1().min_w(px(50.)).child(Slider::new(&self.slider)))
             .child(
                 div()
@@ -345,6 +412,19 @@ impl SearchableListItem for Opt {
     }
     fn value(&self) -> &SharedString {
         &self.value
+    }
+    fn display_title(&self) -> Option<AnyElement> {
+        self.long().then(|| full("chosen", self.label.clone()).into_any_element())
+    }
+    fn render(&self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        if self.long() { full(self.value.clone(), self.label.clone()).into_any_element() } else { self.label.clone().into_any_element() }
+    }
+}
+
+impl Opt {
+    /// 欄の幅に収まらないかもしれない長さか(全角を 2 と数える)。
+    fn long(&self) -> bool {
+        width(&self.label) > 24
     }
 }
 
@@ -398,7 +478,7 @@ impl Pick {
 
 impl Render for Pick {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div().w_full().child(Select::new(&self.state).small().placeholder(tr("選んでください")))
+        div().w_full().child(Select::new(&self.state).small().placeholder(tr("選んでください")).search_placeholder(tr("探す")))
     }
 }
 

@@ -82,14 +82,11 @@ impl Render for Transport {
             )
             .child(ui::icon_button("next", "skip-forward", "次の曲へ").on_click(cx.listener(|this, _, _, cx| this.studio.update(cx, |s, cx| s.step_song(1, cx)))))
             .child(
-                div()
-                    .id("now")
+                ui::full("now", title)
                     .w(px(190.))
                     .flex_none()
-                    .truncate()
                     .font_weight(FontWeight::MEDIUM)
                     .cursor_pointer()
-                    .child(title)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(id) = open.clone() {
                             this.studio.update(cx, |_, cx| cx.emit(Event::Open(id)));

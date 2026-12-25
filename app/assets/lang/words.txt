@@ -89,8 +89,6 @@ BPM・キー	BPM / key	BPM / 调	BPM·키
 間奏	Instrumental	间奏	간주
 アウトロ	Outro	尾奏	아웃트로
 「{}」を読み込んでいます…	Loading "{}"…	正在加载“{}”…	"{}"을(를) 불러오는 중…
-選んだ範囲だけを書き出します	Exports only the selection	仅导出选区	선택한 범위만 내보냅니다
-曲全体を書き出します	Exports the whole song	导出整首歌	곡 전체를 내보냅니다
 書き出し先のフォルダ	Export folder	导出文件夹	내보낼 폴더
 {} 曲を書き出しました	Exported {} song(s)	已导出 {} 首	{}곡을 내보냈습니다
 曲名・説明・歌詞を探す	Search title, prompt, lyrics	搜索歌名、描述、歌词	제목·설명·가사 검색
@@ -116,9 +114,7 @@ BPM・キー	BPM / key	BPM / 调	BPM·키
 歌詞の位置を調べる: {}	Lyric timing: {}	歌词位置：{}	가사 위치 찾기: {}
 音から下書き: {}	Transcribe: {}	转写：{}	음원에서 초안: {}
 まだ曲がありません	No songs yet	还没有歌曲	아직 곡이 없습니다
-左の欄に作りたい曲を書いて「作る」を押すか、音のファイルをここへ落としてください。	Describe a song on the left and press Create, or drop audio files here.	在左侧描述想要的歌曲并点击“生成”，或将音频文件拖到这里。	왼쪽 칸에 만들고 싶은 곡을 적고 "만들기"를 누르거나, 음원 파일을 여기에 놓으세요.
 見つかりません	Nothing found	未找到	찾을 수 없습니다
-探す言葉や、お気に入りの絞り込みを変えてみてください。	Try another search or turn off the favorites filter.	请尝试其他关键词或取消收藏筛选。	검색어나 즐겨찾기 필터를 바꿔 보세요.
 自動	Auto	自动	자동
 テンポ(BPM)	Tempo (BPM)	速度 (BPM)	템포(BPM)
 作る曲数	Songs	数量	만들 곡 수
@@ -147,15 +143,8 @@ LM の CFG	LM CFG	LM CFG	LM의 CFG
 最大音量	Peak level	峰值音量	최대 음량
 フェードイン	Fade in	淡入	페이드 인
 フェードアウト	Fade out	淡出	페이드 아웃
-空なら自動で付けます	Automatic when empty	留空则自动命名	비워 두면 자동으로 붙입니다
 例: 雑音、叫び声、エレキギター	e.g. noise, screaming, electric guitar	例如：噪音、尖叫、电吉他	예: 잡음, 비명, 일렉트릭 기타
-空なら毎回変わります。例: 12, 34	Random when empty, e.g. 12, 34	留空则随机，例如 12, 34	비워 두면 매번 바뀝니다. 예: 12, 34
 例: 0.97,0.76,0.5,0.28,0	e.g. 0.97,0.76,0.5,0.28,0	例如 0.97,0.76,0.5,0.28,0	예: 0.97,0.76,0.5,0.28,0
-空なら自動	Automatic when empty	留空则自动	비워 두면 자동
-空なら曲の seed と同じ	Same as the song seed when empty	留空则与歌曲 seed 相同	비워 두면 곡의 seed와 같음
-音声コード(空なら LM が作ります)	Audio codes (made by the LM when empty)	音频代码（留空由 LM 生成）	오디오 코드(비워 두면 LM이 만듭니다)
-どんな曲にしたいか、自由に書いてください	Describe the song you want	自由描述想要的歌曲	어떤 곡을 원하는지 자유롭게 적어 주세요
-[Verse]\n1 行ずつ歌詞を書きます\n\n[Chorus]\n見出しで曲の構成を決められます	[Verse]\nOne lyric line per row\n\n[Chorus]\nHeadings set the structure	[Verse]\n每行一句歌词\n\n[Chorus]\n用标题决定结构	[Verse]\n가사를 한 줄씩 적습니다\n\n[Chorus]\n제목으로 곡의 구성을 정할 수 있습니다
 ほどよく	Balanced	平衡	적당히
 元を残す	Conservative	保守	원곡 유지
 思い切って	Aggressive	大胆	과감하게
@@ -175,39 +164,28 @@ Heun(ていねい・2 倍かかる)	Heun (careful, 2x time)	Heun（精细，耗�
 元の曲	Source song	原曲	원곡
 ファイルから選ぶ	Choose a file	从文件选择	파일에서 선택
 範囲: {} 〜 {}	Range: {} – {}	范围：{} – {}	범위: {} ~ {}
-範囲を選ばなければ、曲全体を変えます	Without a selection, the whole song changes	未选择范围则改变整首歌	범위를 선택하지 않으면 곡 전체를 바꿉니다
-曲を開いて、波形の上をドラッグして範囲を選んでください	Open the song and drag on the waveform to select a range	请打开歌曲并在波形上拖动选择范围	곡을 열고 파형 위를 드래그하여 범위를 선택하세요
-先に曲を選んでください	Choose a song first	请先选择歌曲	먼저 곡을 선택하세요
-変えたあとの雰囲気を書きます	Describe the new mood	描述改变后的氛围	바꾼 뒤의 분위기를 적습니다
-空なら、元の曲の説明をそのまま使います	Uses the source prompt when empty	留空则沿用原曲描述	비워 두면 원곡의 설명을 그대로 씁니다
 例を入れる	Insert an example	插入示例	예시 넣기
 説明をくわしく書き直す	Rewrite in more detail	详细改写描述	설명을 자세히 다시 쓰기
 入れたくないもの	Things to avoid	不想要的内容	넣고 싶지 않은 것
 歌声	Vocals	人声	노래 목소리
-伴奏なし(歌声だけにする)	No backing (vocals only)	无伴奏（仅人声）	반주 없음(목소리만)
 続きの歌詞	Lyrics for the new part	续写部分的歌词	이어질 가사
 この範囲の歌詞	Lyrics for this range	此范围的歌词	이 범위의 가사
 説明から歌詞や BPM を下書きする	Draft lyrics and BPM from the prompt	根据描述起草歌词和 BPM	설명으로 가사와 BPM 초안 만들기
 歌詞を消す	Clear lyrics	清空歌词	가사 지우기
 歌詞もおまかせで書いてもらう	Write the lyrics for me	自动写歌词	가사도 알아서 써 주기
 歌う言語	Language	演唱语言	노래할 언어
-付けるパート(いくつでも)	Parts to add (any number)	要添加的声部（可多选）	붙일 파트(여러 개 가능)
 パート	Part	声部	파트
-参考にする音(声や音色を寄せる)	Reference audio (leans toward its voice and timbre)	参考音频（使声音和音色接近）	참고 음원(목소리와 음색을 비슷하게)
-声も似せたいときは、伴奏のない歌声を入れて、品質を「高品質」にします。似かたは曲ごとに違うので、何曲か作って選んでください。本人とまったく同じ声にはなりません。使うのは、合わせて 30 秒ほどです。	To get a similar voice, add singing without backing and set the quality to High. Results differ from song to song, so make several and pick. It will not be exactly the same voice. About 30 seconds in total are used.	想让声音也相似时，请加入无伴奏的歌声，并将质量设为“高品质”。每首歌的相似程度不同，请多做几首再挑选。不会与本人的声音完全相同。合计使用约 30 秒。	목소리도 비슷하게 하려면 반주 없는 노래를 넣고 품질을 "고품질"로 하세요. 비슷한 정도는 곡마다 다르니 여러 곡을 만들어 고르세요. 본인과 완전히 같은 목소리가 되지는 않습니다. 모두 합쳐 30초 정도를 사용합니다.
 ファイルから選ぶ(いくつでも)	Choose files (any number)	从文件选择（可多选）	파일에서 선택(여러 개 가능)
 外す	Remove	移除	제거
 作り替え方	Method	方式	다시 만드는 방식
 テンポ・キー・拍子	Tempo, key, meter	速度、调、拍号	템포·키·박자
 キー	Key	调	키
 拍子	Meter	拍号	박자
-LoRA(学習した個性)	LoRA (trained style)	LoRA（训练的风格）	LoRA(학습한 개성)
 仕上げ	Finishing	后期处理	마무리
 音量をそろえる	Normalize volume	统一音量	음량 맞추기
 音の作り方(DiT)	Sound generation (DiT)	声音生成 (DiT)	소리 만드는 방식(DiT)
 解き方	Solver	求解器	솔버
 時刻の指定	Timesteps	时间步	타임스텝 지정
-ADG を使う(base / sft)	Use ADG (base / sft)	使用 ADG (base / sft)	ADG 사용(base / sft)
 DCW 補正	DCW correction	DCW 校正	DCW 보정
 ウェーブレット	Wavelet	小波	웨이블릿
 別テイクの seed	Retake seed	重录 seed	다른 테이크의 seed
@@ -223,14 +201,12 @@ LM の seed	LM seed	LM seed	LM의 seed
 準備中…	Preparing…	准备中…	준비 중…
 この曲を直す	Edit this song	修改这首歌	이 곡 고치기
 作る	Create	生成	만들기
-結果をこの曲に反映する(戻せます)	Apply the result to this song (undoable)	将结果应用到此歌曲（可撤销）	결과를 이 곡에 반영(되돌릴 수 있음)
 止めるまで作り続ける	Keep creating until stopped	持续生成直到停止	멈출 때까지 계속 만들기
 新しく作る	New	新建	새로 만들기
 元の曲から	From a song	基于歌曲	원곡으로
 パートごと	Parts	声部	파트별
 後ろに足す	Add after	向后续写	뒤에 추가
 前に足す	Add before	向前续写	앞에 추가
-元の流れをよく保つ(sft / base を使う・遅い)	Stay close to the source (sft / base, slower)	更好保留原曲（使用 sft / base，较慢）	원곡의 흐름 잘 유지하기(sft / base 사용·느림)
 曲名	Title	歌名	곡 제목
 設定を保存	Save settings	保存设置	설정 저장
 読み込む	Load	读取	불러오기
@@ -245,7 +221,6 @@ CPU(とても遅い)	CPU (very slow)	CPU（非常慢）	CPU(매우 느림)
 この中から探す	Search in this folder	在此文件夹中查找	이 안에서 찾기
 「{}」を使えるようにしました	"{}" is ready to use	“{}”已可使用	"{}"을(를) 쓸 수 있게 했습니다
 変える	Change	更改	변경
-{}(メモリ {} GB)に合わせて選んでいます	Chosen for {} ({} GB)	已根据 {}（{} GB 显存）选择	{}(메모리 {} GB)에 맞춰 골랐습니다
 GPU が見つかりません。CPU ではとても時間がかかります	No GPU found. Generating on the CPU is very slow	未找到 GPU，使用 CPU 会非常慢	GPU를 찾을 수 없습니다. CPU로는 시간이 매우 오래 걸립니다
 必須	Required	必需	필수
 任意	Optional	可选	선택
@@ -257,7 +232,6 @@ GPU の大きさ	GPU size	GPU 大小	GPU 크기
 読み直す	Rescan	重新扫描	다시 읽기
 この中には見つかりませんでした	None found here	此处未找到	이 안에서는 찾지 못했습니다
 必要なモデルをまとめて取得	Download all required models	下载所有必需模型	필요한 모델 한꺼번에 받기
-合計 {} です。途中で止めても、続きから取得できます。	{} in total. You can stop and resume.	共 {}，可随时中断并续传。	모두 {}입니다. 도중에 멈춰도 이어서 받을 수 있습니다.
 取得中	Downloading	下载中	받는 중
 止める	Stop	停止	중지
 ほかの大きさも見る	Show other sizes	显示其他大小	다른 크기도 보기
@@ -269,7 +243,6 @@ GPU の大きさ	GPU size	GPU 大小	GPU 크기
 生成エンジン	Engine	生成引擎	생성 엔진
 エンジンの場所	Engine folder	引擎位置	엔진 위치
 計算する装置	Device	计算设备	계산할 장치
-モデルを読み込んだままにする(速いがメモリを多く使う)	Keep models loaded (faster, more memory)	保持模型加载（更快但占用更多显存）	모델을 불러온 채로 두기(빠르지만 메모리를 많이 씀)
 復元の区切り	Decode chunk	解码分块	복원 단위
 小さいほどメモリを使いません	Smaller uses less memory	越小占用显存越少	작을수록 메모리를 덜 씁니다
 動いています	Running	运行中	작동 중입니다
@@ -277,13 +250,11 @@ GPU の大きさ	GPU size	GPU 大小	GPU 크기
 エンジンを止めてメモリを空ける	Stop the engine and free memory	停止引擎并释放显存	엔진을 멈추고 메모리 비우기
 記録を見る	Show log	查看日志	기록 보기
 作るとき	When creating	生成时	만들 때
-日本語の説明を英語に直してから渡す(頼みどおりになりやすい)	Translate prompts into English first (follows them better)	先将描述译成英文（更符合要求）	일본어 설명을 영어로 바꿔서 전달하기(원하는 대로 되기 쉬움)
 歌詞の位置と曲の構成を調べる	Find lyric timing and structure	分析歌词位置和结构	가사 위치와 곡 구성 조사
 出来に点数を付ける	Score the result	为结果评分	결과에 점수 매기기
 点数の付け方	Scoring	评分方式	점수 기준
 曲の保存場所	Song folder	歌曲保存位置	곡 저장 위치
 置き場所	Folder	位置	보관 위치
-まだありません。「学習」で作るか、手持ちのものを追加できます。	None yet. Train one, or add your own.	暂无。可通过“训练”制作或添加已有的。	아직 없습니다. "학습"에서 만들거나 가지고 있는 것을 추가할 수 있습니다.
 フォルダを追加	Add folder	添加文件夹	폴더 추가
 ファイルを追加	Add file	添加文件	파일 추가
 画面	Appearance	界面	화면
@@ -321,14 +292,12 @@ LoKr の分け方	LoKr factor	LoKr 因子	LoKr 나누기
 曲の説明を付ける	Labeling songs	为歌曲添加描述	곡 설명 붙이기
 曲を作り終わってから始めてください	Start after the current songs are finished	请在歌曲生成完成后开始	곡을 다 만든 뒤에 시작하세요
 1. 教材にする曲	1. Training songs	1. 训练素材	1. 교재로 쓸 곡
-まねしたい雰囲気や声の曲を 5〜30 曲ほど用意します。自分に使う権利がある曲だけにしてください。	Prepare 5 to 30 songs with the style or voice you want. Use only songs you have the right to use.	准备 5～30 首想要模仿风格或声音的歌曲。请只使用您有权使用的歌曲。	따라 하고 싶은 분위기나 목소리의 곡을 5~30곡 정도 준비합니다. 사용할 권리가 있는 곡만 쓰세요.
 フォルダから加える	Add a folder	从文件夹添加	폴더에서 추가
 お気に入りの曲を加える	Add favorites	添加收藏的歌曲	즐겨찾기 곡 추가
 空にする	Clear	清空	비우기
 まだ説明がありません	No caption yet	还没有描述	아직 설명이 없습니다
 説明を自動で付ける	Label automatically	自动添加描述	설명 자동으로 붙이기
 すべて付け直す	Relabel all	全部重新标注	모두 다시 붙이기
-{} 曲のうち {} 曲に、まだ説明がありません	Of {} songs, {} have no caption yet	{} 首中有 {} 首还没有描述	{}곡 중 {}곡에 아직 설명이 없습니다
 説明	Caption	描述	설명
 ジャンル	Genre	流派	장르
 BPM / キー / 拍子	BPM / key / meter	BPM / 调 / 拍号	BPM / 키 / 박자
@@ -343,7 +312,6 @@ BPM / キー / 拍子	BPM / key / meter	BPM / 调 / 拍号	BPM / 키 / 박자
 学習率の変え方	Scheduler	学习率调度	학습률 변화 방식
 合言葉の入れ方	Trigger position	触发词位置	암호말 넣는 방식
 途中から続ける	Resume from	从断点继续	이어서 학습
-メモリを節約する(少し遅い)	Save memory (slightly slower)	节省显存（稍慢）	메모리 절약(조금 느림)
 使わない部品をメインメモリへ移す	Offload unused parts to RAM	将未使用部分移到内存	쓰지 않는 부품을 메인 메모리로 옮기기
 前回変換した教材を使い回す	Reuse the last preprocessed data	复用上次预处理的数据	지난번에 변환한 교재 다시 쓰기
 両方の行列を分ける	Decompose both	分解两个矩阵	양쪽 행렬 나누기
@@ -351,13 +319,10 @@ Tucker 分解	Tucker	Tucker 分解	Tucker 분해
 Scalar を使う	Use scalar	使用 Scalar	Scalar 사용
 3. 学習する	3. Train	3. 训练	3. 학습하기
 学習用の一式	Training toolkit	训练工具包	학습용 도구 모음
-学習には ACE-Step 公式の Python 一式(数 GB)が必要です。持っている場合は、上でその場所を選んでください。	Training needs the official ACE-Step Python toolkit (several GB). If you have it, choose its folder above.	训练需要 ACE-Step 官方 Python 工具包（数 GB）。如已有，请在上方选择其位置。	학습에는 ACE-Step 공식 Python 도구 모음(수 GB)이 필요합니다. 이미 있다면 위에서 그 위치를 선택하세요.
 一式を取得する	Download the toolkit	下载工具包	도구 모음 받기
-このモデルの学習用データがまだありません。始めるときに自動で取得します(5〜20 GB)。	Training weights for this model are missing. They download when you start (5 to 20 GB).	此模型的训练权重尚未下载，开始时会自动下载（5～20 GB）。	이 모델의 학습용 데이터가 아직 없습니다. 시작할 때 자동으로 받습니다(5~20 GB).
 先に取得しておく	Download now	提前下载	미리 받아 두기
 学習を始める	Start training	开始训练	학습 시작
 できました。左の欄の「LoRA」で「{}」を選べます。	Done. Choose "{}" under LoRA on the left panel.	完成。可在左栏的“LoRA”中选择“{}”。	완료했습니다. 왼쪽 칸의 "LoRA"에서 "{}"을(를) 선택할 수 있습니다.
-誤差の変化(下がるほどよく覚えています)	Loss (lower is better)	损失曲线（越低越好）	오차 변화(낮아질수록 잘 익히고 있습니다)
 新しい方の曲へ	Previous song	上一首	더 최근 곡으로
 次の曲へ	Next song	下一首	다음 곡으로
 終わったら次の曲を流す	Play the next song automatically	播完后自动播放下一首	끝나면 다음 곡 재생
@@ -365,7 +330,6 @@ Scalar を使う	Use scalar	使用 Scalar	Scalar 사용
 カバー	Cover	翻唱	커버
 リミックス	Remix	混音	리믹스
 パートを足す	Add a part	添加声部	파트 추가
-説明と歌詞から曲を作ります。	Creates a song from a prompt and lyrics.	根据描述和歌词生成歌曲。	설명과 가사로 곡을 만듭니다.
 元の曲の流れを保ったまま、別の声や編成で作り直します。	Keeps the flow of the song with another voice or arrangement.	保留原曲走向，用其他声音或编曲重做。	원곡의 흐름은 그대로 두고 다른 목소리나 편성으로 다시 만듭니다.
 元の曲の音をもとに、新しい雰囲気へ大きく作り変えます。	Reworks the sound of the song into a new mood.	以原曲声音为基础，大幅改编成新的氛围。	원곡의 소리를 바탕으로 새로운 분위기로 크게 바꿉니다.
 元の曲の前や後ろに、続きを作ってつなげます。	Adds a new part before or after the song.	在原曲前后续写并衔接。	원곡의 앞이나 뒤에 이어질 부분을 만들어 붙입니다.
@@ -531,17 +495,11 @@ BPM・キー・拍子は付けない	Skip BPM, key and meter	不标注 BPM、调
 すべて歌なしの曲	All instrumental	全部为纯音乐	모두 노래 없는 곡
 学習に使う文	Training text	训练用文本	학습에 쓸 글
 割合に従う	By ratio	按比例	비율에 따름
-書き出しを 44.1 kHz にする(切なら 48 kHz)	Export at 44.1 kHz (48 kHz when off)	以 44.1 kHz 导出（关闭则为 48 kHz）	44.1 kHz로 내보내기(끄면 48 kHz)
 書き出すとき、作り方のファイル(JSON)も添える	Also export the settings as JSON	导出时附带生成设置 (JSON)	내보낼 때 만든 방법 파일(JSON)도 함께 저장
 作った LoRA は、同じ大きさ(XL か無印か)のモデルでだけ使えます	The LoRA works only with models of the same size (XL or not)	LoRA 仅可用于相同大小（XL 或普通）的模型	만든 LoRA는 크기가 같은(XL 또는 일반) 모델에서만 쓸 수 있습니다
 この行は歌われていないようです。長さを延ばすか、行を減らしてみてください	This line does not seem to be sung. Try a longer song or fewer lines	这一行似乎没有被演唱，请延长歌曲或减少行数	이 줄은 불리지 않은 것 같습니다. 길이를 늘리거나 줄 수를 줄여 보세요
-この長さで歌えるのは {} 行くらいです。多いと、飛ばされる行が出ます	About {} lines fit in this length. Extra lines may be skipped	此长度大约可演唱 {} 行，过多时可能会被跳过	이 길이로 부를 수 있는 것은 {}줄 정도입니다. 많으면 건너뛰는 줄이 생깁니다
 秒数	Seconds	秒数	초
-自動(歌詞を全部歌う)	Auto (sing every line)	自动（唱完全部歌词）	자동(가사를 모두 부름)
 秒数を決める	Set seconds	指定秒数	초 단위로 정하기
-説明に合わせて、モデルが長さを決めます	The model picks a length that suits the prompt	由模型根据描述决定长度	설명에 맞춰 모델이 길이를 정합니다
-書いた歌詞を全部歌える長さにします。歌い残しがあれば、少し長くして作り直します	Long enough to sing all the lyrics it writes. If a line is missed, it tries again a little longer	长度足以唱完所写的歌词。若有漏唱，会稍微加长后重做	쓴 가사를 모두 부를 수 있는 길이로 합니다. 빠진 줄이 있으면 조금 길게 다시 만듭니다
-この歌詞なら {} くらいです。歌い残しがあれば、少し長くして作り直します	About {} for these lyrics. If a line is missed, it tries again a little longer	这些歌词大约需要 {}。若有漏唱，会稍微加长后重做	이 가사라면 {} 정도입니다. 빠진 줄이 있으면 조금 길게 다시 만듭니다
 GPU に合わせて自動({})	Automatic for the GPU ({})	根据 GPU 自动（{}）	GPU에 맞춰 자동({})
 いちばん軽い。英訳向き	Lightest, fine for translation	最轻，适合翻译	가장 가벼움. 번역용
 軽くて、作詞もそこそこ	Light, decent lyrics	轻量，作词尚可	가볍고 작사도 무난
@@ -552,29 +510,21 @@ GPU に合わせて自動({})	Automatic for the GPU ({})	根据 GPU 自动（{}�
 日本語の説明と作詞	Translation and lyrics	翻译与作词	일본어 설명 번역과 작사
 ファイルを選ぶ	Choose a file	选择文件	파일 선택
 Gemma 4 の GGUF ファイルを選んでください	Choose a Gemma 4 GGUF file	请选择 Gemma 4 的 GGUF 文件	Gemma 4의 GGUF 파일을 선택하세요
-説明に書かれたとおり、{} にします	{}, as asked in the prompt	按描述设为 {}	설명에 적힌 대로 {}로 합니다
 元の曲に合うパートを 1 つ作ります。範囲を選ぶと、その間だけに足します。	Creates one part that fits the song. With a selection, it is added only there.	生成一个适合原曲的声部。选择范围后,只在该范围内添加。	원곡에 어울리는 파트를 하나 만듭니다. 범위를 선택하면 그 사이에만 추가합니다.
 元の音を残す量	Keep source sound	保留原声的量	원음 유지량
 変え始める位置	Start point	开始改变的位置	바꾸기 시작점
 ならす回数	Averaging	平均次数	평균 횟수
 設計図の強さ	Plan strength	遵循设计图的强度	설계도 반영 강도
-空なら、曲に付いている説明を使います	Uses the song's own prompt when empty	留空则使用歌曲自带的说明	비워 두면 곡에 붙어 있는 설명을 씁니다
-空なら、曲に付いている歌詞を使います	Uses the song's own lyrics when empty	留空则使用歌曲自带的歌词	비워 두면 곡에 붙어 있는 가사를 씁니다
 音声コードを読み取る	Reading audio codes	读取音频代码	오디오 코드 읽기
 先に曲を開いてください	Open a song first	请先打开歌曲	먼저 곡을 여세요
 音声コードに変換	Converting to audio codes	转换为音频代码	오디오 코드로 변환
 先に音声コードを入れてください	Enter audio codes first	请先填入音频代码	먼저 오디오 코드를 넣으세요
-範囲を選ばなければ、曲全体に足します	Without a selection, the part covers the whole song	不选择范围则添加到整首歌	범위를 선택하지 않으면 곡 전체에 추가합니다
-元のメロディが崩れるときは「元の音を残す量」を 0.1〜0.25 にします。上げるほど元の曲そのものに近づきます	If the melody gets lost, set "Keep source sound" to 0.1–0.25. Higher values stay closer to the original recording	如果原旋律走样,请把“保留原声的量”设为 0.1〜0.25。数值越高越接近原曲本身	원래 멜로디가 무너질 때는 "원음 유지량"을 0.1~0.25로 하세요. 높일수록 원곡 그대로에 가까워집니다
-「元の流れの強さ」を下げると、後半の仕上げを新しい説明に任せます	Lower "Source strength" to let the new prompt shape the later steps	降低“原曲走向的强度”,后半段的完善将交给新的说明	"원곡 흐름 강도"를 낮추면 후반 마무리를 새 설명에 맡깁니다
-「変え始める位置」を上げるほど、元の曲に近づきます(目安は 0.05〜0.2)。「ならす回数」を増やすと安定しますが、その分だけ遅くなります	Raise "Start point" to stay closer to the source (try 0.05–0.2). More "Averaging" is steadier but slower	“开始改变的位置”越高越接近原曲(建议 0.05〜0.2)。增加“平均次数”会更稳定,但也更慢	"바꾸기 시작점"을 높일수록 원곡에 가까워집니다(기준은 0.05~0.2). "평균 횟수"를 늘리면 안정되지만 그만큼 느려집니다
 元の曲の説明	Source prompt	原曲的说明	원곡 설명
 元の曲の歌詞	Source lyrics	原曲的歌词	원곡 가사
 元の曲から写す	Copy from the source	从原曲复制	원곡에서 가져오기
 開いている曲から作る	From the open song	从打开的歌曲生成	열려 있는 곡으로 만들기
 ファイルから作る	From a file	从文件生成	파일로 만들기
 説明と歌詞を読み取る	Read prompt and lyrics	读取说明和歌词	설명과 가사 읽기
-音声コードは、曲の設計図を数字で書いたものです。入れておくと、その設計図のとおりに作ります。「設計図の強さ」を下げると、後半の仕上げを自由に作ります	Audio codes are the plan of a song written as numbers. When filled in, the song follows that plan. Lower "Plan strength" to free up the later steps	音频代码是用数字写成的歌曲设计图。填入后会按该设计图生成。降低“遵循设计图的强度”,后半段会更自由	오디오 코드는 곡의 설계도를 숫자로 적은 것입니다. 넣어 두면 그 설계도대로 만듭니다. "설계도 반영 강도"를 낮추면 후반 마무리를 자유롭게 만듭니다
 この曲に足す	Add to this song	添加到这首歌	이 곡에 추가
 {} 〜 {}({} 秒)	{} – {} ({} s)	{} 〜 {}({} 秒)	{} ~ {}({}초)
 ポートは 1024〜65535 の数で書いてください	The port must be a number from 1024 to 65535	端口请填写 1024〜65535 之间的数字	포트는 1024~65535 사이의 숫자로 적어 주세요
@@ -588,7 +538,6 @@ API の場所	API address	API 地址	API 주소
 MCP の場所	MCP address	MCP 地址	MCP 주소
 Claude Code に登録する命令を写す	Copy the command for Claude Code	复制 Claude Code 注册命令	Claude Code 등록 명령 복사
 MCP の設定(JSON)を写す	Copy the MCP settings (JSON)	复制 MCP 设置(JSON)	MCP 설정(JSON) 복사
-JSON のほうは、Claude Desktop など、プログラムを起動してつなぐソフト用です。	The JSON is for apps such as Claude Desktop that start a program to connect.	JSON 用于 Claude Desktop 等通过启动程序来连接的软件。	JSON은 Claude Desktop처럼 프로그램을 실행해 연결하는 소프트웨어용입니다.
 学習が終わってから作ってください(GPU のメモリが足りなくなります)	Wait until training finishes (the GPU would run out of memory)	请在训练结束后再制作(否则 GPU 内存会不足)	학습이 끝난 뒤에 만들어 주세요(GPU 메모리가 부족해집니다)
 音声コードを {} 個作りました	Made {} audio codes	已生成 {} 个音频代码	오디오 코드를 {}개 만들었습니다
 全部の曲を何回くり返して覚えさせるか。少ないと効きが弱く、多すぎると教材にそっくりな曲しか作れなくなります。10 曲までなら 200〜500 回、50 曲までなら 100〜200 回が目安です	How many times to go through all the songs. Too few and the effect is weak; too many and it can only imitate the training songs. Try 200–500 for up to 10 songs, 100–200 for up to 50	把所有歌曲反复学习多少遍。太少则效果弱,太多则只能做出与教材雷同的歌。10 首以内建议 200〜500 次,50 首以内建议 100〜200 次	모든 곡을 몇 번 반복해서 익히게 할지 정합니다. 적으면 효과가 약하고, 너무 많으면 교재와 똑같은 곡만 만들게 됩니다. 10곡까지는 200~500회, 50곡까지는 100~200회가 기준입니다
@@ -608,7 +557,6 @@ JSON のほうは、Claude Desktop など、プログラムを起動してつな
 できた LoRA に記録として残す値です。今の公式の学習では、変えても結果は変わりません。自動なら turbo は 3、ほかは 1 です	Recorded with the LoRA for reference. In the current official trainer it does not change the result. Auto is 3 for turbo, 1 for the others	作为记录保存在 LoRA 中的数值。在目前的官方训练中,更改它不会影响结果。自动时 turbo 为 3,其他为 1	완성된 LoRA에 기록으로 남기는 값입니다. 현재 공식 학습에서는 바꿔도 결과가 달라지지 않습니다. 자동이면 turbo는 3, 나머지는 1입니다
 行列の分け方。小さいほど覚えられる量が増え、ファイルも大きくなります	How the matrices are split. Smaller learns more and makes a larger file	矩阵的拆分方式。越小可学习的内容越多,文件也越大	행렬을 나누는 방식입니다. 작을수록 익힐 수 있는 양이 늘고 파일도 커집니다
 この割合の曲は、説明の代わりに「ジャンル」の言葉で学ばせます。ふつうは 0 にします	This share of songs learns from the "Genre" words instead of the caption. Usually 0	此比例的歌曲用“流派”词语代替说明来学习。一般设为 0	이 비율의 곡은 설명 대신 "장르"의 말로 배우게 합니다. 보통은 0으로 합니다
-曲と同じ名前の .lyrics.txt(歌詞)や .caption.txt(説明)を並べておくと、一緒に読み込みます。曲の名前を押すと、中身を直せます。	Put .lyrics.txt (lyrics) or .caption.txt (caption) files with the same name next to the songs to load them together. Click a song to edit its details.	把与歌曲同名的 .lyrics.txt(歌词)或 .caption.txt(说明)放在一起,会一并读取。点击歌曲名可以修改内容。	곡과 같은 이름의 .lyrics.txt(가사)나 .caption.txt(설명)를 함께 두면 같이 불러옵니다. 곡 이름을 누르면 내용을 고칠 수 있습니다.
 説明と歌詞は、AI が曲を聴いて書きます。歌詞は聴き間違いが多いので、始める前に目を通して直してください。	The AI listens and writes the captions and lyrics. It often mishears lyrics, so check and fix them before you start.	说明和歌词由 AI 听歌后写出。歌词常有听错,开始前请过目并修改。	설명과 가사는 AI가 곡을 듣고 씁니다. 가사는 잘못 듣는 경우가 많으니 시작하기 전에 훑어보고 고쳐 주세요.
 迷ったら LoRA。LoKr は少ない回数で覚えやすい、試験的な方式です	Choose LoRA if unsure. LoKr is experimental and learns in fewer epochs	拿不准就选 LoRA。LoKr 是用较少次数就能学会的试验性方式	고민되면 LoRA. LoKr는 적은 횟수로 익히기 쉬운 시험적인 방식입니다
 adamw8bit はメモリを節約します。prodigy は学習率を自分で決めます(上の学習率は使いません)	adamw8bit saves memory. prodigy picks its own rate (the rate above is ignored)	adamw8bit 节省内存。prodigy 会自行决定学习率(不使用上面的学习率)	adamw8bit은 메모리를 아낍니다. prodigy는 학습률을 스스로 정합니다(위의 학습률은 쓰지 않음)
@@ -622,11 +570,6 @@ LoRA として取り出す	Take out as a LoRA	取出为 LoRA	LoRA로 꺼내기
 ここから続ける ✓	Resume from here ✓	从这里继续 ✓	여기서부터 이어서 ✓
 ここから続ける	Resume from here	从这里继续	여기서부터 이어서
 学習でできること	What training does	训练能做什么	학습으로 할 수 있는 것
-手持ちの曲の「らしさ」(曲調、楽器の鳴らし方、歌い方など)を AI に覚えさせ、「LoRA」という小さな追加データにします。左の欄で LoRA を選ぶと、そのらしさを帯びた新しい曲を作れます。元のモデルは書き換えません。	Teaches the AI the character of your songs (style, playing, singing) and saves it as a small add-on called a LoRA. Choose the LoRA on the left panel to make new songs with that character. The original model is not changed.	让 AI 学会您手中歌曲的“特色”(曲风、乐器演奏方式、唱法等),并做成名为“LoRA”的小型附加数据。在左栏选择 LoRA,就能制作带有这种特色的新歌。原模型不会被改动。	가지고 있는 곡의 "개성"(곡조, 악기 연주 방식, 창법 등)을 AI에게 익히게 해서 "LoRA"라는 작은 추가 데이터로 만듭니다. 왼쪽 칸에서 LoRA를 선택하면 그 개성이 담긴 새 곡을 만들 수 있습니다. 원래 모델은 바꾸지 않습니다.
-覚えさせたい曲を集め、説明と歌詞を付けます。	Collect the songs to learn from and add captions and lyrics.	收集想让它学习的歌曲,并添加说明和歌词。	익히게 할 곡을 모아 설명과 가사를 붙입니다.
-名前とくり返す回数を決めます。ほかはそのままで構いません。	Choose a name and the number of epochs. The rest can stay as it is.	决定名称和重复次数。其他保持不变即可。	이름과 반복 횟수를 정합니다. 나머지는 그대로 두어도 됩니다.
-学習を始めます。時間は「曲数 × 回数」に比例します。その間、曲は作れません。	Start training. The time grows with songs × epochs. You cannot make songs meanwhile.	开始训练。所需时间与“歌曲数 × 次数”成正比。期间无法制作歌曲。	학습을 시작합니다. 시간은 "곡 수 × 횟수"에 비례합니다. 그동안 곡은 만들 수 없습니다.
-左の欄の「LoRA(学習した個性)」で選び、効きの強さを変えながら曲を作ります。	Choose it under "LoRA (trained style)" on the left panel and make songs, adjusting the scale.	在左栏的“LoRA(学习到的个性)”中选择,一边调整强度一边制作歌曲。	왼쪽 칸의 "LoRA(학습한 개성)"에서 선택하고 강도를 바꿔 가며 곡을 만듭니다.
 曲の音が見つかりません	The audio of this song is missing	找不到歌曲的音频	곡의 음원을 찾을 수 없습니다
 短すぎる音です	The audio is too short	音频太短	음원이 너무 짧습니다
 データセットとして読めません	This file is not a dataset	无法作为数据集读取	데이터셋으로 읽을 수 없습니다
@@ -634,3 +577,66 @@ LoRA として取り出す	Take out as a LoRA	取出为 LoRA	LoRA로 꺼내기
 学習結果が見つかりません	The training result is missing	找不到训练结果	학습 결과를 찾을 수 없습니다
 変換の結果が空です	The conversion returned nothing	转换结果为空	변환 결과가 비어 있습니다
 音声コードに変換中	Converting to audio codes	正在转换为音频代码	오디오 코드로 변환 중
+伴奏なし	No backing	无伴奏	반주 없음
+歌声だけの音にします	Vocals only	仅生成人声	목소리만 만듭니다
+参考にする音	Reference audio	参考音频	참고 음원
+付けるパート	Parts to add	要添加的声部	붙일 파트
+いくつでも選べます	Pick any number	可多选	여러 개 고를 수 있습니다
+結果をこの曲に反映する	Apply the result to this song	将结果应用到此歌曲	결과를 이 곡에 반영
+あとから元に戻せます	You can undo it later	之后可以撤销	나중에 되돌릴 수 있습니다
+元の流れをよく保つ	Stay close to the source	更好保留原曲	원곡의 흐름 잘 유지하기
+sft か base のモデルを使います。時間がかかります	Uses an sft or base model. Slower	使用 sft 或 base 模型，耗时较长	sft 또는 base 모델을 씁니다. 시간이 더 걸립니다
+ADG を使う	Use ADG	使用 ADG	ADG 사용
+base と sft のモデルで効きます	Works with base and sft models	对 base 和 sft 模型有效	base와 sft 모델에서 효과가 있습니다
+学習した個性を曲に乗せます。「学習」で作るか、設定で手持ちのものを追加できます	Gives songs a trained style. Train one, or add your own in Settings	为歌曲加上训练得到的风格。可在“训练”中制作，或在设置中添加已有的	학습한 개성을 곡에 입힙니다. "학습"에서 만들거나 설정에서 가지고 있는 것을 추가할 수 있습니다
+モデルを読み込んだままにする	Keep models loaded	保持模型加载	모델을 불러온 채로 두기
+続けて作るときに速くなりますが、メモリを多く使います	Faster when making several songs, but uses more memory	连续制作时更快，但占用更多显存	이어서 만들 때 빨라지지만 메모리를 많이 씁니다
+日本語の説明を英語に直してから渡す	Translate prompts into English first	先将描述译成英文	일본어 설명을 영어로 바꿔서 전달하기
+頼みどおりの曲になりやすくなります	Songs follow your prompt better	更符合要求	원하는 대로 되기 쉬워집니다
+書き出しを 44.1 kHz にする	Export at 44.1 kHz	以 44.1 kHz 导出	44.1 kHz로 내보내기
+切ると 48 kHz で書き出します	48 kHz when off	关闭则为 48 kHz	끄면 48 kHz로 내보냅니다
+メモリを節約する	Save memory	节省显存	메모리 절약
+少し遅くなります	Slightly slower	会稍慢	조금 느려집니다
+誤差の変化	Loss	损失曲线	오차 변화
+下がるほどよく覚えています	Lower is better	越低越好	낮아질수록 잘 익히고 있습니다
+{}(メモリ {} GB)	{} ({} GB)	{}（{} GB 显存）	{}(메모리 {} GB)
+まだありません	None yet	暂无	아직 없습니다
+合計 {}	{} in total	共 {}	모두 {}
+途中で止めても、続きから取得できます	You can stop and resume	可随时中断并续传	도중에 멈춰도 이어서 받을 수 있습니다
+曲の seed と同じ	Same as the song seed	与歌曲 seed 相同	곡의 seed와 같음
+約 {}	About {}	约 {}	약 {}
+曲の長さ	Length	歌曲长度	곡 길이
+自動なら、歌詞を全部歌える長さにし、歌い残しがあれば少し長くして作り直します。歌なしの曲では、説明に合わせてモデルが決めます	Auto picks a length that fits every line, and tries again a little longer if one is missed. For instrumentals, the model decides from the description	自动时会选择能唱完全部歌词的长度，若有漏唱会稍微加长后重做。纯音乐则由模型根据描述决定	자동이면 가사를 모두 부를 수 있는 길이로 하고, 빠진 줄이 있으면 조금 길게 다시 만듭니다. 노래 없는 곡은 설명에 맞춰 모델이 정합니다
+歌詞が多すぎます(目安 {} 行)	Too many lyrics (about {} lines fit)	歌词过多（约 {} 行）	가사가 너무 많습니다(약 {}줄)
+例: 12, 34	e.g. 12, 34	例：12, 34	예: 12, 34
+同じ値なら、同じ曲になります。空なら毎回変わります。「12, 34」のように、曲ごとに決められます	The same value gives the same song. Changes every time when empty. Write "12, 34" to set one per song	相同的值会得到相同的歌曲，留空则每次不同。可写成“12, 34”为每首歌分别指定	같은 값이면 같은 곡이 됩니다. 비워 두면 매번 바뀝니다. "12, 34"처럼 곡마다 정할 수 있습니다
+例: 夏の夜、軽快なギターのポップス	e.g. Summer night, upbeat guitar pop	例：夏夜，轻快的吉他流行曲	예: 여름밤, 경쾌한 기타 팝
+[Verse]\n…\n\n[Chorus]\n…	[Verse]\n…\n\n[Chorus]\n…	[Verse]\n…\n\n[Chorus]\n…	[Verse]\n…\n\n[Chorus]\n…
+元の曲のまま	Same as the source	与原曲相同	원곡 그대로
+中央の一覧から曲をドラッグするか、音のファイルを落としても選べます	You can also drag a song here from the center list, or drop an audio file	也可以从中央列表拖入歌曲，或拖放音频文件	가운데 목록에서 곡을 끌어오거나 음원 파일을 놓아도 고를 수 있습니다
+範囲: 曲全体	Range: whole song	范围：整首歌	범위: 곡 전체
+範囲: 未選択	Range: not selected	范围：未选择	범위: 선택 안 됨
+波形の上をドラッグすると、その範囲だけが対象になります	Drag over the waveform to work on just that part	在波形上拖动即可只处理该范围	파형 위를 드래그하면 그 범위만 대상이 됩니다
+曲を開いて、波形の上をドラッグして選びます	Open the song and drag over its waveform	打开歌曲并在波形上拖动来选择	곡을 열고 파형 위를 드래그해서 고릅니다
+元の曲から作るときは、空なら元の曲の説明を使います	When working from a source song, its description is used if this is empty	基于原曲制作时，留空则使用原曲的描述	원곡으로 만들 때 비워 두면 원곡의 설명을 씁니다
+声や音色を、この音に寄せます。中央の一覧から曲をドラッグするか、音のファイルを落としても選べます。いくつでも入れられますが、使うのは合わせて 30 秒ほどです。\n声も似せたいときは、伴奏のない歌声を入れ、品質を「高品質」にして、何曲か作って選びます。本人とまったく同じ声にはなりません	Leans toward this audio's voice and timbre. You can also drag songs here from the center list, or drop audio files. Add any number, but only about 30 seconds in total are used.\nTo match a voice, use vocals without backing, set the quality to High, and make several songs to choose from. It will not be exactly the same voice	使声音和音色接近此音频。也可以从中央列表拖入歌曲，或拖放音频文件。数量不限，但总共只使用约 30 秒。\n想让声音相似时，请放入无伴奏的人声，将品质设为“高品质”，多做几首再挑选。不会与本人的声音完全相同	목소리와 음색을 이 음원에 가깝게 합니다. 가운데 목록에서 곡을 끌어오거나 음원 파일을 놓아도 고를 수 있습니다. 몇 개든 넣을 수 있지만 쓰는 것은 모두 합쳐 30초 정도입니다.\n목소리도 닮게 하려면 반주 없는 노랫소리를 넣고 품질을 "고품질"로 한 뒤, 몇 곡 만들어 고릅니다. 본인과 똑같은 목소리가 되지는 않습니다
+元のメロディが崩れるときは 0.1〜0.25 にします。上げるほど元の曲そのものに近づきます	Set 0.1 to 0.25 if the melody falls apart. Higher stays closer to the source itself	旋律走样时设为 0.1～0.25。越高越接近原曲本身	멜로디가 무너질 때는 0.1~0.25로 합니다. 올릴수록 원곡 자체에 가까워집니다
+下げると、後半の仕上げを新しい説明に任せます	Lower values leave the later finishing to the new description	降低则后半的润色交给新的描述	내리면 후반 마무리를 새 설명에 맡깁니다
+上げるほど、元の曲に近づきます。目安は 0.05〜0.2 です	Higher stays closer to the source. Try 0.05 to 0.2	越高越接近原曲，建议 0.05～0.2	올릴수록 원곡에 가까워집니다. 0.05~0.2가 적당합니다
+増やすと安定しますが、その分だけ遅くなります	More is steadier, but slower	越多越稳定，但会相应变慢	늘리면 안정되지만 그만큼 느려집니다
+曲の設計図を数字で書いたものです。入れておくと、その設計図のとおりに作ります。空なら LM が作ります	The song's blueprint written as numbers. When given, the song follows it. The LM makes it when empty	用数字写成的歌曲蓝图。填入后会按该蓝图制作，留空则由 LM 生成	곡의 설계도를 숫자로 쓴 것입니다. 넣어 두면 그 설계도대로 만듭니다. 비워 두면 LM이 만듭니다
+下げると、後半の仕上げを自由に作ります	Lower values finish the later part more freely	降低则后半的润色更自由	내리면 후반 마무리를 자유롭게 만듭니다
+無音の長さ	Silence length	静音长度	무음 길이
+曲全体	Whole song	整首歌	곡 전체
+選んだ範囲	Selection	选区	선택한 범위
+一式がまだありません(数 GB)	Toolkit not installed (several GB)	尚无工具包（数 GB）	도구 모음이 아직 없습니다(수 GB)
+このモデルの学習用データがまだありません(5〜20 GB)	Training weights for this model are missing (5 to 20 GB)	此模型的训练权重尚未下载（5～20 GB）	이 모델의 학습용 데이터가 아직 없습니다(5~20 GB)
+始めるときにも自動で取得します	Also downloads by itself when you start	开始训练时也会自动下载	시작할 때도 자동으로 받습니다
+ACE-Step 公式の Python 一式です。持っているなら、取得せずにその場所を選べます	The official ACE-Step Python toolkit. If you already have it, choose its folder instead of downloading	ACE-Step 官方 Python 工具包。如已有，可直接选择其位置而无需下载	ACE-Step 공식 Python 도구 모음입니다. 이미 있다면 받지 않고 그 위치를 고를 수 있습니다
+{} 曲(説明なし {} 曲)	{} songs ({} without a caption)	{} 首（{} 首无描述）	{}곡(설명 없음 {}곡)
+学習の seed	Training seed	训练 seed	학습 seed
+シフトの記録	Recorded shift	记录的 Shift	시프트 기록
+Claude Desktop など、プログラムを起動してつなぐソフト用です	For apps such as Claude Desktop that connect by launching a program	用于 Claude Desktop 等通过启动程序连接的软件	Claude Desktop처럼 프로그램을 실행해 연결하는 소프트웨어용입니다
+まねしたい雰囲気や声の曲を 5〜30 曲ほど用意します。自分に使う権利がある曲だけにしてください。\n曲と同じ名前の .lyrics.txt(歌詞)や .caption.txt(説明)を並べておくと、一緒に読み込みます。曲の名前を押すと、中身を直せます。	Prepare 5 to 30 songs with the style or voice you want. Use only songs you have the right to use.\nPut .lyrics.txt (lyrics) or .caption.txt (caption) files with the same name next to the songs to load them together. Click a song to edit its details.	准备 5～30 首想要模仿风格或声音的歌曲。请只使用您有权使用的歌曲。\n把与歌曲同名的 .lyrics.txt(歌词)或 .caption.txt(说明)放在一起,会一并读取。点击歌曲名可以修改内容。	따라 하고 싶은 분위기나 목소리의 곡을 5~30곡 정도 준비합니다. 사용할 권리가 있는 곡만 쓰세요.\n곡과 같은 이름의 .lyrics.txt(가사)나 .caption.txt(설명)를 함께 두면 같이 불러옵니다. 곡 이름을 누르면 내용을 고칠 수 있습니다.
+手持ちの曲の「らしさ」(曲調、楽器の鳴らし方、歌い方など)を AI に覚えさせ、「LoRA」という小さな追加データにします。左の欄で LoRA を選ぶと、そのらしさを帯びた新しい曲を作れます。元のモデルは書き換えません。\n1. 覚えさせたい曲を集め、説明と歌詞を付けます。\n2. 名前とくり返す回数を決めます。ほかはそのままで構いません。\n3. 学習を始めます。時間は「曲数 × 回数」に比例します。その間、曲は作れません。\n4. 左の欄の「LoRA」で選び、効きの強さを変えながら曲を作ります。	Teaches the AI the character of your songs (style, playing, singing) and saves it as a small add-on called a LoRA. Choose the LoRA on the left panel to make new songs with that character. The original model is not changed.\n1. Collect the songs to learn from and add captions and lyrics.\n2. Choose a name and the number of epochs. The rest can stay as it is.\n3. Start training. The time grows with songs × epochs. You cannot make songs meanwhile.\n4. Choose it under "LoRA" on the left panel and make songs, adjusting the scale.	让 AI 学会您手中歌曲的“特色”(曲风、乐器演奏方式、唱法等),并做成名为“LoRA”的小型附加数据。在左栏选择 LoRA,就能制作带有这种特色的新歌。原模型不会被改动。\n1. 收集想让它学习的歌曲,并添加说明和歌词。\n2. 决定名称和重复次数。其他保持不变即可。\n3. 开始训练。所需时间与“歌曲数 × 次数”成正比。期间无法制作歌曲。\n4. 在左栏的“LoRA”中选择，一边调整强度一边制作歌曲。	가지고 있는 곡의 "개성"(곡조, 악기 연주 방식, 창법 등)을 AI에게 익히게 해서 "LoRA"라는 작은 추가 데이터로 만듭니다. 왼쪽 칸에서 LoRA를 선택하면 그 개성이 담긴 새 곡을 만들 수 있습니다. 원래 모델은 바꾸지 않습니다.\n1. 익히게 할 곡을 모아 설명과 가사를 붙입니다.\n2. 이름과 반복 횟수를 정합니다. 나머지는 그대로 두어도 됩니다.\n3. 학습을 시작합니다. 시간은 "곡 수 × 횟수"에 비례합니다. 그동안 곡은 만들 수 없습니다.\n4. 왼쪽 칸의 "LoRA"에서 선택하고 강도를 바꿔 가며 곡을 만듭니다.
+探す	Search	搜索	찾기

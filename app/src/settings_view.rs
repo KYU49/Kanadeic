@@ -293,7 +293,7 @@ impl SettingsView {
         let missing: Vec<String> = need.iter().filter(|n| !have(n)).cloned().collect();
         let size: u64 = models::catalog().iter().filter(|e| missing.contains(&e.name)).map(|e| e.size).sum();
         let gpu = match &s.gpu {
-            Some(g) => trf("{}(メモリ {} GB)に合わせて選んでいます", &[&g.name, &format!("{:.0}", g.vram_gb())]),
+            Some(g) => trf("{}(メモリ {} GB)", &[&g.name, &format!("{:.0}", g.vram_gb())]),
             None => tr("GPU が見つかりません。CPU ではとても時間がかかります"),
         };
         let mut names: Vec<(String, &str)> = need.iter().map(|n| (n.clone(), "必須")).chain(extra.iter().map(|n| (n.clone(), "任意"))).collect();
@@ -358,7 +358,7 @@ impl SettingsView {
                     let m = missing.clone();
                     this.studio.update(cx, |s, cx| s.download(m, cx))
                 }))))
-                .child(ui::hint(trf("合計 {} です。途中で止めても、続きから取得できます。", &[&ui::bytes(size)])))
+                .child(ui::hint(trf("合計 {}", &[&ui::bytes(size)])))
             })
             .when(busy, |d| {
                 let (a, b) = list.iter().fold((0, 0), |t, d| (t.0 + d.done, t.1 + d.total));
@@ -385,8 +385,8 @@ impl SettingsView {
         section("生成エンジン")
             .child(self.dir_row("エンジンの場所", engine, Dir::Engine, cx))
             .child(row("計算する装置").child(div().w(px(260.)).child(self.picks["device"].clone())))
-            .child(self.toggle("keep", "モデルを読み込んだままにする(速いがメモリを多く使う)", s.settings.keep_loaded, cx, |s, v| s.keep_loaded = v))
-            .child(row("復元の区切り").child(div().w(px(120.)).child(self.picks["vae_chunk"].clone())).child(ui::hint(tr("小さいほどメモリを使いません"))))
+            .child(self.toggle("keep", "モデルを読み込んだままにする", s.settings.keep_loaded, cx, |s, v| s.keep_loaded = v))
+            .child(row("復元の区切り").child(div().w(px(120.)).child(self.picks["vae_chunk"].clone())))
             .child(
                 row(if s.engine.is_running() { "動いています" } else { "止まっています" })
                     .child(ui::button("stop-engine", "エンジンを止めてメモリを空ける", Kind::Outline).on_click(cx.listener(|this, _, _, cx| {
@@ -406,11 +406,11 @@ impl SettingsView {
     fn render_after(&self, cx: &Context<Self>) -> Div {
         let s = &self.studio.read(cx).settings;
         section("作るとき")
-            .child(self.toggle("translate", "日本語の説明を英語に直してから渡す(頼みどおりになりやすい)", s.translate, cx, |s, v| s.translate = v))
+            .child(self.toggle("translate", "日本語の説明を英語に直してから渡す", s.translate, cx, |s, v| s.translate = v))
             .child(self.toggle("auto-lrc", "歌詞の位置と曲の構成を調べる", s.auto_lrc, cx, |s, v| s.auto_lrc = v))
             .child(self.toggle("auto-score", "出来に点数を付ける", s.auto_score, cx, |s, v| s.auto_score = v))
             .child(row("点数の付け方").child(div().w(px(160.)).child(self.picks["score_scale"].clone())))
-            .child(self.toggle("cd-rate", "書き出しを 44.1 kHz にする(切なら 48 kHz)", s.cd_rate, cx, |s, v| s.cd_rate = v))
+            .child(self.toggle("cd-rate", "書き出しを 44.1 kHz にする", s.cd_rate, cx, |s, v| s.cd_rate = v))
             .child(self.toggle("export-json", "書き出すとき、作り方のファイル(JSON)も添える", s.export_json, cx, |s, v| s.export_json = v))
             .child(self.dir_row("曲の保存場所", s.library_dir.display().to_string(), Dir::Library, cx))
     }
@@ -420,7 +420,7 @@ impl SettingsView {
         let v = train::adapters(&s.adapters_dir);
         section("LoRA")
             .child(self.dir_row("置き場所", s.adapters_dir.display().to_string(), Dir::Adapters, cx))
-            .child(if v.is_empty() { ui::hint(tr("まだありません。「学習」で作るか、手持ちのものを追加できます。")) } else { ui::hint(v.join(" / ")) })
+            .child(if v.is_empty() { ui::hint(tr("まだありません")) } else { ui::hint(v.join(" / ")) })
             .child(
                 div()
                     .flex()
@@ -443,7 +443,6 @@ impl SettingsView {
         let exe = std::env::current_exe().unwrap_or_default().display().to_string();
         let config = serde_json::json!({ "mcpServers": { "kanadeic": { "command": exe, "args": ["--mcp"] } } });
         section("外部連携(API・MCP)")
-            .child(ui::hint(tr("ほかのソフトや、Claude などの AI から、曲作りを頼めるようにします。Kanadeic を開いている間、このパソコンの中からだけ使えます。")))
             .child(ui::toggle("api", "依頼を受け付ける", on, cx.listener(|this, v: &bool, _, cx| {
                 this.studio.update(cx, |s, cx| {
                     s.settings.api = *v;
@@ -464,7 +463,6 @@ impl SettingsView {
                             .child(copy("copy-claude", "Claude Code に登録する命令を写す", format!("claude mcp add --transport http kanadeic http://127.0.0.1:{port}/mcp")))
                             .child(copy("copy-mcp", "MCP の設定(JSON)を写す", serde_json::to_string_pretty(&config).unwrap_or_default())),
                     )
-                    .child(ui::hint(tr("JSON のほうは、Claude Desktop など、プログラムを起動してつなぐソフト用です。")))
             })
     }
 
@@ -498,11 +496,11 @@ impl SettingsView {
 }
 
 pub fn section(title: &str) -> Div {
-    div().flex().flex_col().gap(px(10.)).pb(px(26.)).child(div().text_size(px(17.)).font_weight(FontWeight::BOLD).child(tr(title)))
+    div().flex().flex_col().gap(px(10.)).pb(px(26.)).child(ui::label(title).text_size(px(17.)).font_weight(FontWeight::BOLD))
 }
 
 pub fn row(label: &str) -> Div {
-    div().flex().items_center().gap(px(10.)).min_h(px(30.)).child(div().w(px(150.)).flex_none().text_size(px(12.5)).child(tr(label)))
+    div().flex().items_center().gap(px(10.)).min_h(px(30.)).child(ui::label(label).w(px(150.)).flex_none().text_size(px(12.5)))
 }
 
 /// 記録の末尾を見せる枠。
