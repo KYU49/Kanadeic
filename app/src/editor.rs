@@ -1670,8 +1670,11 @@ impl Editor {
                             this.point_at(s.start.min(r.start)..s.end.max(r.end), cx);
                         }))
                     })
-                    .child(item("words-rework", "refresh-cw", "歌詞を変えて作り直す", |this, r, _, _, cx| {
-                        this.point_at(r, cx);
+                    .child(item("words-rework", "refresh-cw", "歌詞を変えて作り直す", |this, r, i, _, cx| {
+                        // 広げておいた範囲の中の行なら、その範囲のまま直す
+                        if !this.open.as_ref().and_then(|o| o.hist.now.lines.get(i)).is_some_and(|l| this.picks(l)) {
+                            this.point_at(r, cx);
+                        }
                         cx.emit(EditorEvent::Rework);
                     }))
             })

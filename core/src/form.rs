@@ -333,6 +333,8 @@ pub struct Splice {
     pub level: bool,
     /// 置き換えずに重ねるか
     pub add: bool,
+    /// 利用者が選んだ範囲(start〜end は、なじませる分を足したもの)
+    pub core: (f32, f32),
 }
 
 pub struct Plan {
@@ -746,7 +748,7 @@ impl Form {
                 if self.apply {
                     // 境目のなじませ分だけ広めに差し替える
                     let (a, b) = ((start - 0.5).max(0.0), (end + 0.5).min(total));
-                    splice = Some(Splice { from: a, start: a, end: b, level: false, add: false });
+                    splice = Some(Splice { from: a, start: a, end: b, level: false, add: false, core: (start, end) });
                 }
             }
             Task::Restyle => {
@@ -759,7 +761,7 @@ impl Form {
                 let part = (start, end) != whole;
                 if part {
                     input = Some(Input { pcm: s.input.pcm.slice(a, b), latent: None, song: s.input.song.clone() });
-                    splice = Some(Splice { from: start - a, start, end, level: true, add: false });
+                    splice = Some(Splice { from: start - a, start, end, level: true, add: false, core: (start, end) });
                     align = false;
                 }
                 let old = if s.lines.is_empty() {
@@ -843,7 +845,7 @@ impl Form {
                     if self.apply {
                         finish = Finish { normalize: None, fade_in: 0.0, fade_out: 0.0, only: finish.only };
                         align = false;
-                        splice = Some(Splice { from: start, start, end, level: false, add: true });
+                        splice = Some(Splice { from: start, start, end, level: false, add: true, core: (start, end) });
                     }
                 }
             }
@@ -1173,7 +1175,7 @@ mod tests {
         let p = f.plan(&m, Some(&src), vec![], &s).unwrap();
         assert_eq!(p.job.request.lyrics, "[Verse]\na\nB1\nB2\n\n[Chorus]\nc");
         assert_eq!((p.job.request.caption.as_str(), p.job.request.bpm, p.job.finish.normalize), ("pop", 120, None));
-        assert_eq!(p.splice, Some(Splice { from: 17.5, start: 17.5, end: 30.5, level: false, add: false }));
+        assert_eq!(p.splice, Some(Splice { from: 17.5, start: 17.5, end: 30.5, level: false, add: false, core: (18.0, 30.0) }));
         assert_eq!(lyrics_in(&src.lines, (18.0, 30.0)), "b");
         assert!(Form { range: None, ..f.clone() }.plan(&m, Some(&src), vec![], &s).is_err());
         assert!(f.plan(&m, None, vec![], &s).is_err());

@@ -477,7 +477,8 @@ pub fn land(doc: &Doc, out: &Output, splice: Option<Splice>, take: &Take, pick: 
     if !out.lines.is_empty() {
         new.lines = out.lines.clone();
     }
-    let mut d = base.add_take(&r, &new, take, pick);
+    let core = splice.map_or(r.clone(), |s| samples(s.core.0)..samples(s.core.1));
+    let mut d = base.add_take(&r, &core, &new, take, pick);
     // 前後のなじませる分は、実際に変わった所までにする
     d.tighten();
     d

@@ -302,7 +302,7 @@ mod tests {
         let mut s = lib.add(Song { sections, ..Default::default() }, &a, None).unwrap();
         let d = lib.load_doc(&s).unwrap();
         let r = 96000..192000;
-        let e = d.add_take(&r, &d.gain(&r, -6.0), &Take::default(), true);
+        let e = d.add_take(&r, &r, &d.gain(&r, -6.0), &Take::default(), true);
         lib.save_doc(&mut s, &e, &e.render()).unwrap();
         let takes = lib.dir(&s.id).join("takes");
         let files = || std::fs::read_dir(&takes).unwrap().count();
