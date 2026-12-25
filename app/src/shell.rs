@@ -202,14 +202,14 @@ impl Shell {
             .bg(theme::raised())
             .border_b_1()
             .border_color(theme::line())
-            .child(svg().path("brand/mark.svg").size(px(20.)).text_color(theme::hot()))
+            .child(svg().path("brand/mark.svg").size(px(20.)).text_color(theme::accent()))
             .child(div().ml(px(8.)).mr(px(18.)).text_size(px(16.)).font_weight(FontWeight::BOLD).child("Kanadeic"))
             .child(tab(Page::Make, "p-make", "audio-lines", "曲づくり"))
             .child(tab(Page::Edit, "p-edit", "scissors", "編集"))
             .child(tab(Page::Train, "p-train", "graduation-cap", "学習"))
             .child(tab(Page::Settings, "p-settings", "settings", "設定"))
             .child(div().flex_1())
-            .when(!s.jobs.is_empty(), |d| d.child(div().mr(px(16.)).text_size(px(12.5)).text_color(theme::hot()).child(trf("作業中: {}", &[&s.jobs.len().to_string()]))))
+            .when(!s.jobs.is_empty(), |d| d.child(div().mr(px(16.)).text_size(px(12.5)).text_color(theme::accent()).child(trf("作業中: {}", &[&s.jobs.len().to_string()]))))
             .child(ui::hint(state))
     }
 }

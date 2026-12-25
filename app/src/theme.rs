@@ -14,45 +14,53 @@ fn two(light: u32, dark: u32) -> Hsla {
 
 /// 一番奥の面(波形や一覧の下地)。
 pub fn desk() -> Hsla {
-    two(0xeaeeec, 0x14181a)
+    two(0xf1ebeb, 0x1a1415)
 }
 /// 欄の面。
 pub fn panel() -> Hsla {
-    two(0xf8faf9, 0x1c2123)
+    two(0xfcf9f9, 0x221b1c)
 }
 /// 手前に浮く面(入力欄、行)。
 pub fn raised() -> Hsla {
-    two(0xffffff, 0x262c2f)
+    two(0xffffff, 0x2e2627)
 }
 pub fn line() -> Hsla {
-    two(0xd6dcd9, 0x363e41)
+    two(0xe2d8d8, 0x43383a)
 }
 pub fn hover() -> Hsla {
-    two(0xe9eeeb, 0x2d3437)
+    two(0xf4ecec, 0x382e2f)
 }
 pub fn ink() -> Hsla {
-    two(0x1a2326, 0xe7ecea)
+    two(0x281a1c, 0xeee7e7)
 }
 pub fn muted() -> Hsla {
-    two(0x5d696d, 0x9aa6a8)
+    two(0x6f5e60, 0xab9c9e)
 }
-/// 縹色。選んでいるもの。
+/// 基調の赤。選んでいるもの、波形、字。
 pub fn accent() -> Hsla {
-    two(0x1d628c, 0x7cbbdf)
+    two(0xab1c23, 0xf0868b)
 }
 pub fn picked() -> Hsla {
-    two(0xd6e6ef, 0x21414f)
+    two(0xefd6d8, 0x4f2124)
 }
 /// まだ聴いていない曲。
 pub fn fresh() -> Hsla {
-    two(0xfcf5e6, 0x2b2820)
+    two(0xfcf5e6, 0x332a1c)
 }
-/// 朱色。「作る」と再生位置だけに使う。
+/// 白い字を載せる、塗りつぶしの赤。
 pub fn hot() -> Hsla {
-    two(0xcf4420, 0xee6a45)
+    two(0xab1c23, 0xc93a42)
 }
 pub fn danger() -> Hsla {
     two(0xb3261e, 0xf0857c)
+}
+/// 再生位置の線。赤い波形の上でも見える色にする。
+pub fn head() -> Hsla {
+    ink()
+}
+/// 良い印。基調の赤とはっきり分ける。
+pub fn good() -> Hsla {
+    two(0x1c8048, 0x2f9e5f)
 }
 pub fn white() -> Hsla {
     rgb(0xffffff).into()
@@ -61,14 +69,14 @@ pub fn white() -> Hsla {
 /// 区間の色。
 pub fn section(kind: &str) -> Hsla {
     match kind {
-        "intro" => two(0x6f93a8, 0x85a9be),
-        "verse" => two(0x2f7fb3, 0x5fa9d8),
-        "pre" => two(0x7b68b5, 0xa08fd6),
+        "intro" => two(0xa98b8b, 0xb79a9a),
+        "verse" => two(0xb8474d, 0xd9767b),
+        "pre" => two(0x8a63a8, 0xb08fd0),
         "chorus" => two(0xd9772b, 0xf09a52),
         "bridge" => two(0x2b9078, 0x4fb89d),
         "inst" => two(0xb28c14, 0xd9b548),
-        "outro" => two(0x7d838c, 0x9da3ad),
-        _ => two(0x5f7478, 0x8b9ea2),
+        "outro" => two(0x8b7f81, 0xa89c9e),
+        _ => two(0x776668, 0x9c8c8e),
     }
 }
 
@@ -116,7 +124,7 @@ pub fn apply(dark: bool, language: &str, cx: &mut App) {
     t.tokens.primary = accent().into();
     t.tokens.slider_bar = accent().into();
     t.tokens.slider_thumb = raised().into();
-    t.tokens.switch = two(0xc3ccc9, 0x4a5458).into();
+    t.tokens.switch = two(0xcdc2c3, 0x5a4c4e).into();
     t.tokens.switch_thumb = white().into();
     t.slider_bar = accent();
     t.slider_thumb = raised();

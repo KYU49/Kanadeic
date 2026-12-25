@@ -637,3 +637,4 @@ BPM などを LM に任せる	Let the LM choose BPM etc.	由 LM 决定 BPM 等	B
 全部選ぶ (Ctrl+A)	Select all (Ctrl+A)	全选 (Ctrl+A)	전체 선택 (Ctrl+A)
 ここに貼り付ける	Paste here	粘贴到这里	여기에 붙여넣기
 ここで 2 曲に分ける	Split into two songs here	在此处分成两首	여기서 두 곡으로 나누기
+頭に戻す (Home)	Back to start (Home)	回到开头 (Home)	처음으로 (Home)

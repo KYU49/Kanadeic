@@ -62,17 +62,7 @@ impl Render for Transport {
             .border_color(theme::line())
             .child(ui::icon_button("prev", "skip-back", "新しい方の曲へ").on_click(cx.listener(|this, _, _, cx| this.studio.update(cx, |s, cx| s.step_song(-1, cx)))))
             .child(
-                div()
-                    .id("play-main")
-                    .size(px(40.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded_full()
-                    .bg(theme::ink())
-                    .cursor_pointer()
-                    .hover(|s| s.opacity(0.85))
-                    .child(ui::icon(if playing { "pause" } else { "play" }, theme::raised()))
+                ui::play_button("play-main", 40., playing)
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.studio.update(cx, |s, cx| {
                             if s.deck.is_some() {
@@ -111,7 +101,7 @@ impl Render for Transport {
                                     .cursor_pointer()
                                     .child(canvas(move |b, _, _| track.set(b), |_, _, _, _| ()).absolute().size_full())
                                     .child(div().absolute().top(px(10.)).w_full().h(px(4.)).rounded(px(2.)).bg(theme::line()))
-                                    .child(div().absolute().top(px(10.)).h(px(4.)).rounded(px(2.)).bg(theme::hot()).w(relative(ratio)))
+                                    .child(div().absolute().top(px(10.)).h(px(4.)).rounded(px(2.)).bg(theme::accent()).w(relative(ratio)))
                                     .on_mouse_down(
                                         MouseButton::Left,
                                         cx.listener(|this, e: &MouseDownEvent, _, cx| {

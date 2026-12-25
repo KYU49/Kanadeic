@@ -39,6 +39,22 @@ pub fn tinted_button(id: impl Into<ElementId>, name: &str, color: Hsla, tip: &st
         .when(!tip.is_empty(), |d| d.tooltip(balloon(tip)))
 }
 
+/// 再生と一時停止の丸いボタン。
+pub fn play_button(id: impl Into<ElementId>, d: f32, playing: bool) -> Stateful<Div> {
+    div()
+        .id(id)
+        .size(px(d))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .bg(theme::ink())
+        .cursor_pointer()
+        .hover(|s| s.opacity(0.85))
+        .child(icon(if playing { "pause" } else { "play" }, theme::raised()))
+}
+
 /// 使えないときは薄くして押せなくする。
 pub fn enabled(d: Stateful<Div>, on: bool) -> Stateful<Div> {
     if on { d } else { d.opacity(0.35).cursor_default() }
@@ -235,12 +251,12 @@ pub fn menu_at(at: Point<Pixels>, menu: impl IntoElement) -> AnyElement {
 
 /// 作業中に回る印。
 pub fn spinner(since: std::time::Instant) -> Svg {
-    icon("loader-circle", theme::hot()).with_transformation(Transformation::rotate(percentage(since.elapsed().as_secs_f32() % 1.2 / 1.2)))
+    icon("loader-circle", theme::accent()).with_transformation(Transformation::rotate(percentage(since.elapsed().as_secs_f32() % 1.2 / 1.2)))
 }
 
 /// 細い進み具合の棒。
 pub fn bar(ratio: f32) -> Div {
-    div().h(px(4.)).w_full().rounded(px(2.)).bg(theme::line()).child(div().h_full().rounded(px(2.)).bg(theme::hot()).w(relative(ratio.clamp(0.0, 1.0))))
+    div().h(px(4.)).w_full().rounded(px(2.)).bg(theme::line()).child(div().h_full().rounded(px(2.)).bg(theme::accent()).w(relative(ratio.clamp(0.0, 1.0))))
 }
 
 pub fn clock(sec: f32) -> String {

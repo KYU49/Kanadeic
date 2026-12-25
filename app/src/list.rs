@@ -476,7 +476,7 @@ fn thumbnail(wave: Vec<u8>, played: f32) -> Canvas<()> {
             let step = b.size.width / wave.len() as f32;
             for (i, v) in wave.iter().enumerate() {
                 let h = (b.size.height * (*v as f32 / 255.0)).max(px(2.));
-                let color = if (i as f32 / wave.len() as f32) < played { theme::hot() } else { theme::accent().opacity(0.55) };
+                let color = if (i as f32 / wave.len() as f32) < played { theme::accent() } else { theme::accent().opacity(0.4) };
                 let at = point(b.left() + step * i as f32, b.center().y - h / 2.);
                 window.paint_quad(fill(Bounds::new(at, size((step - px(0.6)).max(px(0.6)), h)), color));
             }

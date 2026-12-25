@@ -1380,7 +1380,7 @@ impl Maker {
                             .on_click(cx.listener(|this, _, _, cx| this.make(cx))),
                     )
                     .child(
-                        ui::tinted_button("endless", "infinity", if self.endless { theme::hot() } else { theme::muted() }, "止めるまで作り続ける")
+                        ui::tinted_button("endless", "infinity", if self.endless { theme::accent() } else { theme::muted() }, "止めるまで作り続ける")
                             .size(px(42.))
                             .when(self.endless, |d| d.bg(theme::picked()))
                             .on_click(cx.listener(|this, _, _, cx| {

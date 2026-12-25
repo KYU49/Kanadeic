@@ -8,7 +8,7 @@ use crate::ui::{self, Kind, Num, NumSpec, spec};
 use crate::theme;
 use gpui::{prelude::*, *};
 use gpui_component::{input::{InputEvent, InputState}, scroll::ScrollableElement};
-use kanadeic_core::edit::{Curve, Doc, History, Range, Spot, Take, samples};
+use kanadeic_core::edit::{Curve, Doc, History, Line, Range, Spot, Take, samples};
 use kanadeic_core::form::Task;
 use kanadeic_core::generate;
 use kanadeic_core::library::Song;
@@ -120,6 +120,9 @@ pub struct Editor {
     here: Option<(Point<Pixels>, usize)>,
     /// 文字を直している歌詞の行(何行目か、直す前の文字)
     typing: Option<(usize, String, Entity<InputState>, Subscription)>,
+    /// 歌詞欄の送りと、最後に送った行(歌っている行か、次に歌う行)
+    words_at: ScrollHandle,
+    line: Option<usize>,
     _subs: Vec<Subscription>,
 }
 
@@ -217,6 +220,8 @@ impl Editor {
             words: None,
             here: None,
             typing: None,
+            words_at: ScrollHandle::new(),
+            line: None,
             _subs,
         };
         // 前に開いていた曲と範囲から始める
@@ -308,7 +313,7 @@ impl Editor {
                 match r {
                     Ok((song, doc, pcm, peaks)) => {
                         this.view = (0., doc.len().max(1) as f64);
-                        this.sel = sel.filter(|r| r.start < r.end && r.end <= doc.len());
+                        let sel = sel.filter(|r| r.start < r.end && r.end <= doc.len());
                         this.tool = None;
                         this.spot = None;
                         this.words = None;
@@ -318,8 +323,8 @@ impl Editor {
                         let id = song.id.clone();
                         this.studio.update(cx, |s, _| s.load_deck(&id, pcm.clone(), true));
                         this.open = Some(Open { song, hist: History::new(doc), pcm, peaks: Arc::new(peaks), depth: 0, saved: Some(0) });
-                        this.apply_repeat(cx);
-                        this.tell(cx);
+                        (this.words_at, this.line) = (ScrollHandle::new(), None);
+                        this.select(sel, cx);
                         this.settle(cx);
                     }
                     Err(e) => {
@@ -499,6 +504,12 @@ impl Editor {
         if self.drag.is_some() || !self.mine(cx) {
             return;
         }
+        let t = secs(self.studio.read(cx).player.position());
+        let line = self.open.as_ref().and_then(|o| o.hist.now.lines.iter().position(|l| l.sung() && t < l.end));
+        if line != self.line {
+            self.line = line;
+            line.into_iter().for_each(|i| self.show_line(i));
+        }
         let (playing, p) = {
             let s = self.studio.read(cx);
             (s.player.playing(), s.player.position() as f64)
@@ -542,8 +553,31 @@ impl Editor {
     fn select(&mut self, r: Option<Range>, cx: &mut Context<Self>) {
         self.sel = r.filter(|r| r.len() > RATE as usize / 100);
         self.apply_repeat(cx);
+        if let Some(o) = &self.open
+            && let Some(i) = o.hist.now.lines.iter().position(|l| self.picks(l))
+        {
+            self.show_line(i);
+        }
         self.tell(cx);
         cx.notify();
+    }
+
+    /// 選んだ範囲で歌っている行か。端が少しかかっただけの行は数えない。
+    fn picks(&self, l: &Line) -> bool {
+        self.sel.as_ref().is_some_and(|r| {
+            let (a, b) = (secs(r.start), secs(r.end));
+            l.sung() && l.end.min(b) - l.start.max(a) > (l.end - l.start).min(b - a) * 0.3
+        })
+    }
+
+    /// 歌詞欄を、その行が見える所へ送る。もう見えていれば動かさない。
+    fn show_line(&self, i: usize) {
+        let (view, y) = (self.words_at.bounds(), self.words_at.offset().y);
+        let seen = self.words_at.bounds_for_item(i).is_some_and(|b| b.top() + y >= view.top() && b.bottom() + y <= view.bottom());
+        if !seen {
+            // 前の行も 1 つ見せる
+            self.words_at.scroll_to_top_of_item(i.saturating_sub(1));
+        }
     }
 
     pub fn select_all(&mut self, cx: &mut Context<Self>) {
@@ -1202,7 +1236,7 @@ impl Editor {
                                 let h = (head as f64 - view.0) / w;
                                 if (0. ..=1.).contains(&h) {
                                     let x = b.left() + b.size.width * h as f32;
-                                    window.paint_quad(fill(Bounds::new(point(x - px(1.), b.top()), size(px(2.), b.size.height)), theme::hot()));
+                                    window.paint_quad(fill(Bounds::new(point(x - px(1.), b.top()), size(px(2.), b.size.height)), theme::head()));
                                 }
                             },
                         )
@@ -1244,7 +1278,7 @@ impl Editor {
                         }
                         let x = |v: f64| b.left() + b.size.width * (v / n) as f32;
                         window.paint_quad(fill(Bounds::from_corners(point(x(view.0), b.top()), point(x(view.1), b.bottom())), theme::accent().opacity(0.16)));
-                        window.paint_quad(fill(Bounds::new(point(b.left() + b.size.width * head as f32, b.top()), size(px(1.5), b.size.height)), theme::hot()));
+                        window.paint_quad(fill(Bounds::new(point(b.left() + b.size.width * head as f32, b.top()), size(px(1.5), b.size.height)), theme::head()));
                     },
                 )
                 .size_full(),
@@ -1371,6 +1405,7 @@ impl Editor {
     fn spot_bar(&self, i: usize, s: &Spot, cx: &Context<Self>) -> Option<Stateful<Div>> {
         let fresh = s.takes.iter().any(|t| t.fresh);
         let open = self.spot.is_some_and(|o| o.1 == i);
+        let range = s.range();
         // 名前の入りきらない幅なら、数だけにする
         let wide = (s.end - s.start) as f64 * RATE as f64 > (self.view.1 - self.view.0) * 0.1;
         Some(
@@ -1393,9 +1428,10 @@ impl Editor {
                 .hover(|s| s.bg(theme::hover()))
                 .child(div().flex_none().font_weight(FontWeight::BOLD).child(format!("({})", s.takes.len())))
                 .when(wide, |d| d.child(div().min_w_0().truncate().child(take_name(s.now))))
-                .when(wide && s.takes[s.now].good == Some(true), |d| d.child(ui::icon("thumbs-up", theme::accent()).size(px(13.))))
+                .when(wide && s.takes[s.now].good == Some(true), |d| d.child(ui::icon("thumbs-up", theme::good()).size(px(13.))))
                 .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
                     this.spot = Some((e.position(), i));
+                    this.select(Some(range.clone()), cx);
                     cx.notify();
                 })),
         )
@@ -1447,9 +1483,9 @@ impl Editor {
                         .child(div().flex().justify_between().gap(px(8.)).text_size(px(13.)).when(on, |d| d.font_weight(FontWeight::BOLD)).child(name).child(ui::hint(what)))
                         .when(!words.is_empty(), |d| d.child(ui::full(("take-words", k), words).text_size(px(12.)).text_color(theme::muted()))),
                 )
-                .child(div().flex().flex_none().children([(true, "thumbs-up", theme::accent()), (false, "thumbs-down", theme::danger())].map(|(v, icon, color)| {
+                .child(div().flex().flex_none().gap(px(3.)).children([(true, "thumbs-up", theme::good()), (false, "thumbs-down", theme::muted())].map(|(v, icon, color)| {
                     let (id, on) = (t.id.clone(), t.good == Some(v));
-                    ui::tinted_button((icon, k), icon, if on { color } else { theme::muted().opacity(0.6) }, "").on_click(cx.listener(move |this, _, _, cx| {
+                    ui::tinted_button((icon, k), icon, if on { theme::raised() } else { theme::muted().opacity(0.7) }, "").when(on, |d| d.bg(color).hover(|s| s.bg(color.opacity(0.8)))).on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
                         this.mark(&id, (!on).then_some(v), cx);
                     }))
@@ -1608,10 +1644,10 @@ impl Editor {
                         .gap(px(8.))
                         .bg(theme::panel().opacity(0.6))
                         .border_x_2()
-                        .border_color(theme::hot())
+                        .border_color(theme::accent())
                         .text_size(px(14.))
                         .font_weight(FontWeight::BOLD)
-                        .text_color(theme::hot())
+                        .text_color(theme::accent())
                         .children(since.map(|t| ui::spinner(t).size(px(22.))))
                         .child(text),
                 )
@@ -1626,9 +1662,11 @@ impl Editor {
         let d = &o.hist.now;
         let fact = |label: &str, v: String| (!v.is_empty()).then(|| div().flex().gap(px(10.)).text_size(px(12.5)).child(div().w(px(76.)).flex_none().text_color(theme::muted()).child(tr(label))).child(div().flex_1().min_w_0().child(v)));
         let timed = d.lines.iter().enumerate().map(|(i, l)| {
-            let (a, now) = (samples(l.start), t >= l.start && t < l.end);
+            let (a, now) = (samples(l.start), l.sung() && t >= l.start && t < l.end);
+            let lit = if self.sel.is_some() { self.picks(l) } else { now };
             div()
                 .id(("line", i))
+                .flex_none()
                 .flex()
                 .gap(px(10.))
                 .px(px(6.))
@@ -1636,7 +1674,8 @@ impl Editor {
                 .rounded(px(4.))
                 .cursor_pointer()
                 .hover(|s| s.bg(theme::hover()))
-                .when(now && l.sung(), |d| d.bg(theme::picked()).font_weight(FontWeight::BOLD))
+                .when(lit, |d| d.bg(theme::picked()))
+                .when(now, |d| d.text_color(theme::accent()).font_weight(FontWeight::BOLD))
                 .when(self.words.is_some_and(|w| w.1 == i), |d| d.bg(theme::hover()))
                 .when(!l.sung(), |d| d.opacity(0.5))
                 // メニューにかぶらないよう、開いている間は出さない
@@ -1658,10 +1697,12 @@ impl Editor {
                 })
         });
         let lyrics = div().flex_1().min_w_0().h_full().flex().flex_col().gap(px(6.)).child(ui::caption("歌詞")).child(
-            div().flex_1().min_h_0().child(div().size_full().overflow_y_scrollbar().child(if s.is_instrumental() {
+            div().relative().flex_1().min_h_0().child(if s.is_instrumental() {
                 ui::hint(tr("歌なしの曲です")).into_any_element()
             } else if d.lines.is_empty() {
                 div()
+                    .size_full()
+                    .overflow_y_scrollbar()
                     .flex()
                     .flex_col()
                     .gap(px(8.))
@@ -1672,8 +1713,10 @@ impl Editor {
                     }))))
                     .into_any_element()
             } else {
-                div().flex().flex_col().children(timed).into_any_element()
-            })),
+                // 行へ送れるよう、行をじかに並べる
+                div().id("lines").size_full().flex().flex_col().overflow_y_scroll().track_scroll(&self.words_at).children(timed).into_any_element()
+            })
+            .vertical_scrollbar(&self.words_at),
         );
         let score = s.score.as_ref().map(|c| {
             let p = |v: Option<f32>| v.map_or("-".into(), |v| format!("{:.0}", v * 100.));
@@ -1712,6 +1755,7 @@ impl Editor {
         let id = o.song.id.clone();
         let (a, b) = (id.clone(), id.clone());
         let clean = o.clean();
+        let playing = self.mine(cx) && self.studio.read(cx).player.playing();
         let sel = self.sel.as_ref().map(|r| format!("{} 〜 {}({} 秒)", ui::clock1(secs(r.start)), ui::clock1(secs(r.end)), format_args!("{:.1}", secs(r.len()))));
         let original = self.studio.read(cx).library().has_original(&id);
         div()
@@ -1740,6 +1784,11 @@ impl Editor {
                 cx.notify();
             })))
             .child(ui::plain_button(ui::button("save", if clean { "保存済み" } else { "保存" }, if clean { Kind::Outline } else { Kind::Primary }), !clean).on_click(cx.listener(|this, _, _, cx| this.save(cx))))
+            .child(ui::icon_button("rewind", "chevron-first", "頭に戻す (Home)").on_click(cx.listener(|this, _, _, cx| {
+                this.hold(cx);
+                this.seek_edge(false, cx);
+            })))
+            .child(ui::play_button("play-top", 36., playing).on_click(cx.listener(|this, _, _, cx| this.play(cx))))
     }
 
     /// 今の状態(選んでいればその範囲)をファイルに書き出す。
