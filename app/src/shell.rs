@@ -211,26 +211,43 @@ impl Shell {
     }
 }
 
+/// 左の欄の幅。
+const SIDE: f32 = 392.;
+
+/// 本体と、その下の再生バー。
+fn played(body: AnyElement, bar: &Entity<Transport>) -> Div {
+    div().size_full().flex().flex_col().child(div().flex_1().min_h_0().child(body)).child(bar.clone())
+}
+
 /// 左に欄、右に本体。
-fn sided(left: &Entity<Maker>, body: AnyElement) -> AnyElement {
+fn sided(left: &Entity<Maker>, body: Div) -> Div {
     div()
         .flex()
         .size_full()
-        .child(div().w(px(392.)).h_full().flex_none().border_r_1().border_color(theme::line()).child(left.clone()))
+        .child(div().w(px(SIDE)).h_full().flex_none().border_r_1().border_color(theme::line()).child(left.clone()))
         .child(div().flex_1().min_w_0().h_full().child(body))
-        .into_any_element()
 }
 
 impl Render for Shell {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let open = self.editor.read(cx).is_open();
         let toast = self.studio.read(cx).toast.as_ref().map(|t| (t.text.clone(), t.bad));
-        let body: AnyElement = match self.page {
+        let body = match self.page {
             Page::Settings => self.settings.clone().into_any_element(),
             Page::Train => self.train.clone().into_any_element(),
-            Page::Edit if !open => self.editor.clone().into_any_element(),
-            Page::Make => sided(&self.maker, self.list.clone().into_any_element()),
-            Page::Edit => sided(&self.fixer, self.editor.clone().into_any_element()),
+            Page::Make => self.list.clone().into_any_element(),
+            Page::Edit => self.editor.clone().into_any_element(),
+        };
+        let body = played(body, &self.transport);
+        let left = match self.page {
+            Page::Make => Some(&self.maker),
+            Page::Edit if open => Some(&self.fixer),
+            _ => None,
+        };
+        let side = if left.is_some() { SIDE } else { 0. };
+        let body = match left {
+            Some(l) => sided(l, body),
+            None => body,
         };
         div()
             .size_full()
@@ -245,9 +262,8 @@ impl Render for Shell {
             .on_key_down(cx.listener(Self::key))
             .child(self.render_top(cx))
             .child(div().flex_1().min_h_0().child(body))
-            .child(self.transport.clone())
             .children(toast.map(|(text, bad)| {
-                div().absolute().bottom(px(74.)).left_0().w_full().flex().justify_center().child(
+                div().absolute().bottom(px(78.)).left(px(side)).right_0().flex().justify_center().child(
                     div()
                         .id("toast")
                         .occlude()

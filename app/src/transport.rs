@@ -1,4 +1,4 @@
-//! 画面の下の再生バー。
+//! 本体の下の再生バー。
 
 use crate::studio::{Event, Studio};
 use crate::{theme, ui};
@@ -54,7 +54,7 @@ impl Render for Transport {
             .flex()
             .items_center()
             .gap(px(12.))
-            .h(px(60.))
+            .h(px(64.))
             .px(px(16.))
             .flex_none()
             .bg(theme::raised())
@@ -75,61 +75,71 @@ impl Render for Transport {
                     .child(ui::icon(if playing { "pause" } else { "play" }, theme::raised()))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.studio.update(cx, |s, cx| {
-                            if s.deck.is_some() { s.player.toggle() } else { s.step_song(1, cx) }
+                            if s.deck.is_some() {
+                                s.player.toggle()
+                            } else {
+                                s.step_song(1, cx)
+                            }
                             cx.notify();
                         })
                     })),
             )
             .child(ui::icon_button("next", "skip-forward", "次の曲へ").on_click(cx.listener(|this, _, _, cx| this.studio.update(cx, |s, cx| s.step_song(1, cx)))))
             .child(
-                ui::full("now", title)
-                    .w(px(190.))
-                    .flex_none()
-                    .font_weight(FontWeight::MEDIUM)
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(id) = open.clone() {
-                            this.studio.update(cx, |_, cx| cx.emit(Event::Open(id)));
-                        }
-                    })),
-            )
-            .child(div().w(px(50.)).text_right().text_size(px(12.5)).child(ui::clock1(pos)))
-            .child(
                 div()
-                    .id("seek")
                     .flex_1()
-                    .h(px(24.))
-                    .relative()
-                    .cursor_pointer()
-                    .child(canvas(move |b, _, _| track.set(b), |_, _, _, _| ()).absolute().size_full())
-                    .child(div().absolute().top(px(10.)).w_full().h(px(4.)).rounded(px(2.)).bg(theme::line()))
-                    .child(div().absolute().top(px(10.)).h(px(4.)).rounded(px(2.)).bg(theme::hot()).w(relative(ratio)))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, e: &MouseDownEvent, _, cx| {
-                            this.seeking = true;
-                            this.seek(e.position.x, cx);
-                        }),
-                    )
-                    .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| {
-                        if this.seeking && e.pressed_button == Some(MouseButton::Left) {
-                            this.seek(e.position.x, cx);
-                        }
-                    }))
-                    .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| this.seeking = false))
-                    .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, _| this.seeking = false)),
+                    .min_w_0()
+                    .child(ui::full("now", title).text_size(px(13.)).line_height(px(18.)).font_weight(FontWeight::MEDIUM).cursor_pointer().on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            if let Some(id) = open.clone() {
+                                this.studio.update(cx, |_, cx| cx.emit(Event::Open(id)));
+                            }
+                        },
+                    )))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(div().w(px(50.)).text_size(px(12.5)).child(ui::clock1(pos)))
+                            .child(
+                                div()
+                                    .id("seek")
+                                    .flex_1()
+                                    .h(px(24.))
+                                    .relative()
+                                    .cursor_pointer()
+                                    .child(canvas(move |b, _, _| track.set(b), |_, _, _, _| ()).absolute().size_full())
+                                    .child(div().absolute().top(px(10.)).w_full().h(px(4.)).rounded(px(2.)).bg(theme::line()))
+                                    .child(div().absolute().top(px(10.)).h(px(4.)).rounded(px(2.)).bg(theme::hot()).w(relative(ratio)))
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|this, e: &MouseDownEvent, _, cx| {
+                                            this.seeking = true;
+                                            this.seek(e.position.x, cx);
+                                        }),
+                                    )
+                                    .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| {
+                                        if this.seeking && e.pressed_button == Some(MouseButton::Left) {
+                                            this.seek(e.position.x, cx);
+                                        }
+                                    }))
+                                    .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| this.seeking = false))
+                                    .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, _| this.seeking = false)),
+                            )
+                            .child(div().w(px(50.)).text_size(px(12.5)).text_color(theme::muted()).child(ui::clock1(len))),
+                    ),
             )
-            .child(div().w(px(50.)).text_size(px(12.5)).text_color(theme::muted()).child(ui::clock1(len)))
             .child(
-                ui::tinted_button("play-next", "list-music", if next { theme::accent() } else { theme::muted() }, "終わったら次の曲を流す").when(next, |d| d.bg(theme::picked())).on_click(
-                    cx.listener(|this, _, _, cx| {
+                ui::tinted_button("play-next", "list-music", if next { theme::accent() } else { theme::muted() }, "終わったら次の曲を流す")
+                    .when(next, |d| d.bg(theme::picked()))
+                    .on_click(cx.listener(|this, _, _, cx| {
                         this.studio.update(cx, |s, cx| {
                             s.settings.play_next = !s.settings.play_next;
                             s.save_settings();
                             cx.notify();
                         })
-                    }),
-                ),
+                    })),
             )
             .child(ui::icon("volume-2", theme::muted()))
             .child(div().w(px(100.)).child(Slider::new(&self.volume)))
