@@ -704,7 +704,10 @@ impl Editor {
                 if o.saved.is_some_and(|s| s > o.depth) {
                     o.saved = None;
                 }
+                // 処理の間に付けた印を引き継ぐ
+                let marks: Vec<_> = o.hist.now.spots.iter().flat_map(|s| &s.takes).map(|t| (t.id.clone(), t.good)).collect();
                 o.hist.push(d);
+                marks.iter().for_each(|(id, good)| o.hist.now.mark(id, *good));
                 o.depth += 1;
                 this.shown(pcm, Arc::new(peaks), sel, cx);
                 if landed.is_some() {
@@ -847,7 +850,14 @@ impl Editor {
 
     /// 今の状態を保存する。元の音は残るので、いつでも戻せる。
     pub fn save(&mut self, cx: &mut Context<Self>) {
-        let Some(o) = self.open.as_mut().filter(|o| !o.clean()) else { return };
+        if self.dirty() {
+            self.write(cx);
+        }
+    }
+
+    /// 今の状態を、裏でファイルに書く。
+    fn write(&mut self, cx: &mut Context<Self>) {
+        let Some(o) = self.open.as_mut() else { return };
         let mut song = o.song.clone();
         song.request = o.request();
         o.song = song.clone();
@@ -1383,11 +1393,28 @@ impl Editor {
                 .hover(|s| s.bg(theme::hover()))
                 .child(div().flex_none().font_weight(FontWeight::BOLD).child(format!("({})", s.takes.len())))
                 .when(wide, |d| d.child(div().min_w_0().truncate().child(take_name(s.now))))
+                .when(wide && s.takes[s.now].good == Some(true), |d| d.child(ui::icon("thumbs-up", theme::accent()).size(px(13.))))
                 .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
                     this.spot = Some((e.position(), i));
                     cx.notify();
                 })),
         )
+    }
+
+    /// バリアントに良し悪しの印を付け、その場で保存する。
+    fn mark(&mut self, take: &str, good: Option<bool>, cx: &mut Context<Self>) {
+        let Some(o) = self.open.as_mut() else { return };
+        o.hist.mark(take, good);
+        let id = o.song.id.clone();
+        let find = |s: &mut Song| s.spots.iter_mut().flat_map(|s| &mut s.takes).find(|t| t.id == take).map(|t| t.rate(good));
+        let known = self.studio.read(cx).song(&id).is_some_and(|s| s.spots.iter().flat_map(|s| &s.takes).any(|t| t.id == take));
+        if known && !self.writing.contains(&id) {
+            self.studio.update(cx, |s, cx| s.update_song(&id, |s| _ = find(s), cx));
+        } else {
+            // まだファイルに無いか、書いている途中なら、丸ごと書き直す
+            self.write(cx);
+        }
+        cx.notify();
     }
 
     /// 範囲のバリアントを選ぶメニュー。聴き比べられるよう、選んでも閉じない。
@@ -1416,9 +1443,17 @@ impl Editor {
                     div()
                         .flex_1()
                         .min_w_0()
+                        .when(t.good == Some(false), |d| d.opacity(0.45))
                         .child(div().flex().justify_between().gap(px(8.)).text_size(px(13.)).when(on, |d| d.font_weight(FontWeight::BOLD)).child(name).child(ui::hint(what)))
                         .when(!words.is_empty(), |d| d.child(ui::full(("take-words", k), words).text_size(px(12.)).text_color(theme::muted()))),
                 )
+                .child(div().flex().flex_none().children([(true, "thumbs-up", theme::accent()), (false, "thumbs-down", theme::danger())].map(|(v, icon, color)| {
+                    let (id, on) = (t.id.clone(), t.good == Some(v));
+                    ui::tinted_button((icon, k), icon, if on { color } else { theme::muted().opacity(0.6) }, "").on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.mark(&id, (!on).then_some(v), cx);
+                    }))
+                })))
                 .child(div().size(px(28.)).flex_none().when(k > 0, |d| {
                     d.child(ui::icon_button(("take-drop", k), "trash", "消す").on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
@@ -1431,7 +1466,7 @@ impl Editor {
                     }
                 }))
         });
-        let list = ui::popup().w(px(340.)).flex().flex_col().gap(px(2.)).children(items);
+        let list = ui::popup().w(px(400.)).flex().flex_col().gap(px(2.)).children(items);
         Some(self.float(at, list, cx))
     }
 

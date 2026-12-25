@@ -41,6 +41,8 @@ pub struct Take {
     pub created: DateTime<Local>,
     /// まだ一度も選んでいない
     pub fresh: bool,
+    /// 利用者が付けた良し悪しの印
+    pub good: Option<bool>,
     /// 範囲の頭からの時刻で持つ歌詞
     pub lines: Vec<Line>,
     #[serde(skip)]
@@ -48,6 +50,12 @@ pub struct Take {
 }
 
 impl Take {
+    /// 良し悪しを付ける。付けたなら、もう聴いている。
+    pub fn rate(&mut self, good: Option<bool>) {
+        self.good = good;
+        self.fresh &= good.is_none();
+    }
+
     /// 範囲 r(秒では a〜b)だけを切り出した、新しいバリアント。
     fn cut(&self, r: &Range, a: f32, b: f32) -> Take {
         let lines = self.lines.iter().filter(|l| within(l, a, b)).map(|l| Line { text: l.text.clone(), start: l.start - a, end: l.end - a }).collect();
@@ -57,7 +65,7 @@ impl Take {
 
 impl Default for Take {
     fn default() -> Self {
-        Self { id: uuid::Uuid::new_v4().simple().to_string()[..12].into(), origin: String::new(), caption: String::new(), created: Local::now(), fresh: false, lines: vec![], pcm: Pcm::default() }
+        Self { id: uuid::Uuid::new_v4().simple().to_string()[..12].into(), origin: String::new(), caption: String::new(), created: Local::now(), fresh: false, good: None, lines: vec![], pcm: Pcm::default() }
     }
 }
 
@@ -654,6 +662,11 @@ impl Doc {
         d
     }
 
+    /// バリアントに良し悪しの印を付ける。
+    pub fn mark(&mut self, id: &str, good: Option<bool>) {
+        self.spots.iter_mut().flat_map(|s| &mut s.takes).filter(|t| t.id == id).for_each(|t| t.rate(good));
+    }
+
     /// バリアントを消す。入っているものなら、直す前の音に戻す。残りが 1 つなら範囲ごと外す。
     pub fn drop_take(&self, i: usize, k: usize) -> Doc {
         let mut d = self.settled();
@@ -671,11 +684,11 @@ impl Doc {
     }
 }
 
-/// 歌詞の行が、真ん中で数えて範囲に入るか。
 fn differ(a: &Frame, b: &Frame) -> bool {
     (a[0] - b[0]).abs() > 1e-5 || (a[1] - b[1]).abs() > 1e-5
 }
 
+/// 歌詞の行が、真ん中で数えて範囲に入るか。
 fn within(l: &Line, a: f32, b: f32) -> bool {
     let m = (l.start + l.end) / 2.0;
     m >= a && m < b
@@ -787,6 +800,11 @@ impl History {
         if self.past.len() > 100 {
             self.past.remove(0);
         }
+    }
+
+    /// 印は音の編集ではないので、取り消しても消えないよう全ての状態に付ける。
+    pub fn mark(&mut self, id: &str, good: Option<bool>) {
+        self.past.iter_mut().chain(&mut self.future).chain([&mut self.now]).for_each(|d| d.mark(id, good));
     }
 
     pub fn can_undo(&self) -> bool {
@@ -906,6 +924,24 @@ mod tests {
         // 消す
         let k = h.drop_take(0, 1);
         assert_eq!((marks(&k)[0], k.drop_take(0, 1).spots.len()), ((2.5, 6.0, 0, 2), 1));
+    }
+
+    #[test]
+    fn 良し悪しの印は編集しても残る() {
+        let mut h = History::new(fixed(&doc(), 2.5..6.0, 0.1, true));
+        let id = h.now.spots[0].takes[1].id.clone();
+        h.push(h.now.choose(0, 0));
+        h.mark(&id, Some(true));
+        let good = |d: &Doc| d.spots[0].takes.iter().map(|t| t.good).collect::<Vec<_>>();
+        assert_eq!(good(&h.now), [None, Some(true)]);
+        h.now.spots[0].takes[0].fresh = true;
+        h.now.spots[0].takes[0].rate(Some(false));
+        assert!(!h.now.spots[0].takes[0].fresh);
+        assert!(h.undo());
+        assert_eq!(good(&h.now), [None, Some(true)]);
+        // 入れた後に音を直しても、別の直しとまとまっても残る
+        assert_eq!(good(&h.now.silence(&(samples(3.0)..samples(4.0))).settled()), [None, Some(true)]);
+        assert_eq!(good(&fixed(&h.now, 4.0..9.0, 0.2, true)), [None, Some(true), None]);
     }
 
     #[test]
