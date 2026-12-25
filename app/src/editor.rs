@@ -49,8 +49,8 @@ enum Tool {
 enum Drag {
     /// 新しく選ぶ(始めた位置)
     Select(usize),
-    /// 端を動かす(動かない方の端)
-    Edge(usize),
+    /// 端を動かす(動かない方の端と、掴んだ所から端までのずれ)
+    Edge(usize, isize),
     Overview,
 }
 
@@ -1043,10 +1043,62 @@ impl Editor {
         }
         let near = (self.view.1 - self.view.0) / f64::from(f32::from(self.wave.get().size.width).max(1.)) * 6.;
         self.drag = Some(match &self.sel {
-            Some(r) if (r.start as f64 - at as f64).abs() < near => Drag::Edge(r.end),
-            Some(r) if (r.end as f64 - at as f64).abs() < near => Drag::Edge(r.start),
+            Some(r) if (r.start as f64 - at as f64).abs() < near => Drag::Edge(r.end, r.start as isize - at as isize),
+            Some(r) if (r.end as f64 - at as f64).abs() < near => Drag::Edge(r.start, r.end as isize - at as isize),
             _ => Drag::Select(at),
         });
+    }
+
+    /// 選んだ範囲の両端に付ける、掴んで動かすつまみ。範囲が狭くても重ならないよう、外側に置く。
+    fn render_grips(&self, cx: &Context<Self>) -> Vec<Stateful<Div>> {
+        const W: f32 = 11.;
+        let Some(r) = self.sel.clone() else { return vec![] };
+        [(false, r.start, r.end), (true, r.end, r.start)]
+            .into_iter()
+            .filter_map(|(end, at, keep)| {
+                let x = self.frac(at as f64);
+                // 曲や表示の端では、切れないよう内側に置く
+                let room = px(W) / self.wave.get().size.width.max(px(1.));
+                let left = if end { x <= 1. - room } else { x < room };
+                (-1e-4..=1.0001).contains(&x).then(|| {
+                    div()
+                        .id(if end { "grip-end" } else { "grip-start" })
+                        .group("grip")
+                        .absolute()
+                        .top_0()
+                        .h_full()
+                        .left(relative(x))
+                        .ml(px(if left { -1. } else { 1. - W }))
+                        .w(px(W))
+                        .flex()
+                        .items_center()
+                        .cursor_ew_resize()
+                        .child(
+                            div()
+                                .size_full()
+                                .max_h(px(44.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .gap(px(2.))
+                                // 赤い波形の上でも見えるよう、地は白くする
+                                .bg(theme::raised())
+                                .border_1()
+                                .border_color(theme::accent())
+                                .map(|d| if left { d.rounded_r(px(5.)) } else { d.rounded_l(px(5.)) })
+                                .group_hover("grip", |d| d.max_h(px(60.)))
+                                .children([0, 1].map(|_| div().w(px(1.)).h(px(14.)).bg(theme::accent()))),
+                        )
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                                cx.stop_propagation();
+                                this.drag = Some(Drag::Edge(keep, at as isize - this.at(e.position.x) as isize));
+                            }),
+                        )
+                })
+            })
+            .collect()
     }
 
     fn mouse_move(&mut self, e: &MouseMoveEvent, cx: &mut Context<Self>) {
@@ -1055,8 +1107,9 @@ impl Editor {
         }
         match self.drag {
             Some(Drag::Overview) => self.move_view(e.position.x, cx),
-            Some(Drag::Select(a) | Drag::Edge(a)) => {
-                let b = self.at(e.position.x);
+            Some(Drag::Select(a) | Drag::Edge(a, _)) => {
+                let off = if let Some(Drag::Edge(_, off)) = self.drag { off } else { 0 };
+                let b = self.at(e.position.x).saturating_add_signed(off).min(self.len());
                 self.sel = (a != b).then(|| a.min(b)..a.max(b));
                 cx.notify();
             }
@@ -1078,7 +1131,7 @@ impl Editor {
                     self.select(Some(a.min(b)..a.max(b)), cx);
                 }
             }
-            Some(Drag::Edge(_)) => {
+            Some(Drag::Edge(..)) => {
                 let r = self.sel.clone();
                 self.select(r, cx);
             }
@@ -1243,6 +1296,7 @@ impl Editor {
                         .absolute()
                         .size_full(),
                     )
+                    .children(self.render_grips(cx))
                     .children(self.render_working(o, cx))
                     .children(self.here.filter(|h| !self.inside(h.1)).map(|h| div().absolute().top_0().h_full().w(px(1.)).left(relative(self.frac(h.1 as f64))).bg(theme::ink())))
                     .on_mouse_down(MouseButton::Right, self.on_here(cx))
