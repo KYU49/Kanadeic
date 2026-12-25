@@ -463,7 +463,7 @@ pub fn transcribe(engine: &Engine, lib: &Library, song: &mut Song, models: &Requ
     lib.save(song)
 }
 
-/// 直した結果を、元の曲の区間ごとのバリアントにする。doc は作り始めたときと同じ長さであること。
+/// 直した結果を、元の曲の、直した所のバリアントにする。doc は作り始めたときと同じ長さであること。
 pub fn land(doc: &Doc, out: &Output, splice: Option<Splice>, take: &Take, pick: bool) -> Doc {
     let mut base = doc.clone();
     if base.sections.is_empty() {
@@ -477,7 +477,10 @@ pub fn land(doc: &Doc, out: &Output, splice: Option<Splice>, take: &Take, pick: 
     if !out.lines.is_empty() {
         new.lines = out.lines.clone();
     }
-    base.add_take(&r, &new, take, pick)
+    let mut d = base.add_take(&r, &new, take, pick);
+    // 前後のなじませる分は、実際に変わった所までにする
+    d.tighten();
+    d
 }
 
 /// できた曲を一覧へ保存する。

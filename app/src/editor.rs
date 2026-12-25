@@ -8,7 +8,7 @@ use crate::ui::{self, Kind, Num, NumSpec, spec};
 use crate::theme;
 use gpui::{prelude::*, *};
 use gpui_component::{input::{InputEvent, InputState}, scroll::ScrollableElement};
-use kanadeic_core::edit::{Curve, Doc, History, Range, Section, Spot, Take, samples};
+use kanadeic_core::edit::{Curve, Doc, History, Range, Spot, Take, samples};
 use kanadeic_core::form::Task;
 use kanadeic_core::generate;
 use kanadeic_core::library::Song;
@@ -132,6 +132,11 @@ const NUMS: &[(&str, NumSpec, f32)] = &[
     ("pitch", spec("音の高さ", (-12., 12.), 1.).unit("半音"), 0.),
     ("silence", spec("長さ", (0.1, 20.), 0.1).unit("秒"), 1.),
 ];
+
+/// バリアントの呼び名。0 番は直す前の音。
+fn take_name(k: usize) -> SharedString {
+    if k == 0 { tr("元の音") } else { trf("バリアント {}", &[&k.to_string()]) }
+}
 
 fn secs(n: usize) -> f32 {
     n as f32 / RATE as f32
@@ -1092,11 +1097,9 @@ impl Editor {
                 .child(label)
         });
         let spots = &o.hist.now.spots;
-        let same = |p: &Spot, s: &Section| (p.start - s.start).abs() < 0.3 && (p.end - s.end).abs() < 0.3;
         let sections = o.hist.now.sections.iter().enumerate().filter_map(|(i, s)| {
             let c = theme::section(align::kind(&s.name));
             let r = samples(s.start)..samples(s.end);
-            let spot = spots.iter().enumerate().find(|(_, p)| same(p, s));
             Some(
                 self.slot(s.start, s.end)?
                     .id(("section", i))
@@ -1112,12 +1115,10 @@ impl Editor {
                     .cursor_pointer()
                     .gap(px(4.))
                     .child(div().min_w_0().truncate().child(tr(section_name(&s.name))))
-                    .children(spot.map(|(i, p)| self.badge(i, p, cx)))
                     .on_click(cx.listener(move |this, _, _, cx| this.select(Some(r.clone()), cx))),
             )
         });
-        // 区間とそろっていない範囲は、札だけを置く
-        let loose = spots.iter().enumerate().filter(|(_, p)| !o.hist.now.sections.iter().any(|s| same(p, s))).filter_map(|(i, p)| Some(self.slot(p.start, p.end)?.flex().items_center().justify_end().px(px(4.)).border_x_1().border_color(theme::accent()).child(self.badge(i, p, cx))));
+        let bars = spots.iter().enumerate().filter_map(|(i, p)| self.spot_bar(i, p, cx));
         let tints = o.hist.now.sections.iter().filter_map(|s| Some(self.slot(s.start, s.end)?.bg(theme::section(align::kind(&s.name)).opacity(0.10))));
         let t = secs(head);
         let lines = o.hist.now.lines.iter().enumerate().filter_map(|(i, l)| {
@@ -1151,7 +1152,8 @@ impl Editor {
             .overflow_hidden()
             .bg(theme::desk())
             .child(row(20.).children(ticks))
-            .when(!o.hist.now.sections.is_empty() || !spots.is_empty(), |d| d.child(row(24.).children(sections).children(loose).on_mouse_down(MouseButton::Right, self.on_here(cx))))
+            .when(!o.hist.now.sections.is_empty(), |d| d.child(row(24.).children(sections).on_mouse_down(MouseButton::Right, self.on_here(cx))))
+            .when(!spots.is_empty(), |d| d.child(row(24.).children(bars)))
             .child(
                 div()
                     .id("wave")
@@ -1355,30 +1357,37 @@ impl Editor {
         }))
     }
 
-    /// 範囲に付ける、バリアントの数の札。押すと切り替えのメニューを開く。
-    fn badge(&self, i: usize, s: &Spot, cx: &Context<Self>) -> Stateful<Div> {
-        div()
-            .id(("spot", i))
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(px(1.))
-            .h(px(18.))
-            .px(px(5.))
-            .rounded(px(9.))
-            .bg(theme::raised())
-            .text_size(px(12.))
-            .font_weight(FontWeight::BOLD)
-            .text_color(if s.takes.iter().any(|t| t.fresh) { theme::hot() } else { theme::ink() })
-            .cursor_pointer()
-            .hover(|s| s.bg(theme::hover()))
-            .child(format!("({})", s.takes.len()))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
-                cx.stop_propagation();
-                this.spot = Some((e.position(), i));
-                cx.notify();
-            }))
+    /// 直した所だけを区切ったバー。押すと切り替えのメニューを開く。
+    fn spot_bar(&self, i: usize, s: &Spot, cx: &Context<Self>) -> Option<Stateful<Div>> {
+        let fresh = s.takes.iter().any(|t| t.fresh);
+        let open = self.spot.is_some_and(|o| o.1 == i);
+        // 名前の入りきらない幅なら、数だけにする
+        let wide = (s.end - s.start) as f64 * RATE as f64 > (self.view.1 - self.view.0) * 0.1;
+        Some(
+            self.slot(s.start, s.end)?
+                .id(("spot", i))
+                // 引いて見ているときも、押せる幅を残す
+                .min_w(px(30.))
+                .px(px(5.))
+                .flex()
+                .items_center()
+                .gap(px(5.))
+                .rounded(px(4.))
+                .border_1()
+                .border_color(theme::accent())
+                .bg(if fresh { theme::fresh() } else { theme::raised() })
+                .when(open, |d| d.bg(theme::picked()))
+                .text_size(px(12.))
+                .text_color(theme::accent())
+                .cursor_pointer()
+                .hover(|s| s.bg(theme::hover()))
+                .child(div().flex_none().font_weight(FontWeight::BOLD).child(format!("({})", s.takes.len())))
+                .when(wide, |d| d.child(div().min_w_0().truncate().child(take_name(s.now))))
+                .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
+                    this.spot = Some((e.position(), i));
+                    cx.notify();
+                })),
+        )
     }
 
     /// 範囲のバリアントを選ぶメニュー。聴き比べられるよう、選んでも閉じない。
@@ -1387,7 +1396,7 @@ impl Editor {
         let s = o.hist.now.spots.get(i)?;
         let items = s.takes.iter().enumerate().map(|(k, t)| {
             let on = k == s.now;
-            let name = if k == 0 { tr("元の音") } else { trf("バリアント {}", &[&k.to_string()]) };
+            let name = take_name(k);
             let words = t.lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join(" / ");
             let what = if k == 0 { String::new() } else { format!("{}・{}", tr(&t.origin), t.created.format("%H:%M")) };
             div()

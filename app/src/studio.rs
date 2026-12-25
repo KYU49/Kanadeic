@@ -58,7 +58,7 @@ pub struct Target {
     pub fix: bool,
 }
 
-/// 曲を直した結果。編集画面が、区間ごとのバリアントとして元の曲に加える。
+/// 曲を直した結果。編集画面が、直した所のバリアントとして元の曲に加える。
 pub struct Fixed {
     pub song: String,
     pub out: Output,

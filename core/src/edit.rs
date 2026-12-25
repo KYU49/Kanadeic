@@ -90,15 +90,13 @@ pub struct Doc {
 
 pub type Range = std::ops::Range<usize>;
 
-/// a から b を引いた残り。
-fn without(a: Range, b: &[Range]) -> Vec<Range> {
-    b.iter().fold(vec![a], |v, b| v.into_iter().flat_map(|a| [a.start..a.end.min(b.start), a.start.max(b.end)..a.end]).filter(|r| r.start < r.end).collect())
-}
-
 /// 切り貼りの境目に出る「プチッ」を消すための短いつなぎ(3 ms)。
 const SEAM: usize = 144;
 /// バリアントを切り替えるときに、境目で混ぜる長さ(10 ms)。
 const BLEND: usize = 480;
+
+/// これより短いはみ出しは、直した所として数えない。
+const SPILL: usize = RATE as usize;
 
 fn sec(i: usize) -> f32 {
     i as f32 / RATE as f32
@@ -413,23 +411,87 @@ impl Doc {
         Take { lines, pcm: self.read(self.clamp(r)).into(), ..like }
     }
 
-    /// 直した範囲を、バリアントを付ける単位に分ける。すでにある範囲、曲の区間、どちらでもない所の順。
-    fn cells(&self, r: &Range) -> Vec<Range> {
-        let over = |x: &Range| x.end.min(r.end).saturating_sub(x.start.max(r.start));
-        // なじませるために少しはみ出しただけの隣の区間には付けない
-        for min in [(RATE as usize).min(r.len() / 2), 0] {
-            let mut known: Vec<Range> = self.spots.iter().map(Spot::range).collect();
-            let mut out: Vec<Range> = known.iter().filter(|x| over(x) > min).cloned().collect();
-            for x in self.sections.iter().map(|s| self.clamp(&(samples(s.start)..samples(s.end)))) {
-                out.extend(without(x.clone(), &known).into_iter().filter(|p| over(p) > min));
-                known.push(x);
-            }
-            out.extend(without(r.clone(), &known).into_iter().filter(|p| p.len() > min));
-            if !out.is_empty() {
-                return out;
+    /// 直した範囲を、バリアントを付ける単位に分ける。ふつうは範囲そのもの。区間を丸ごと含むほど広ければ、区間の境で切る。
+    fn pieces(&self, r: &Range) -> Vec<Range> {
+        let whole: Vec<Range> = self.sections.iter().map(|s| self.clamp(&(samples(s.start)..samples(s.end)))).collect();
+        let mut out = vec![r.clone()];
+        if whole.iter().any(|x| x.start + SPILL >= r.start && x.end <= r.end + SPILL) {
+            let mut cuts: Vec<usize> = whole.iter().flat_map(|x| [x.start, x.end]).collect();
+            cuts.sort_unstable();
+            for c in cuts {
+                let last = out.last_mut().unwrap();
+                // すでに直した所の途中では切らない
+                let inside = self.spots.iter().map(Spot::range).any(|x| x.start + SPILL < c && c + SPILL < x.end);
+                if last.start + SPILL < c && c + SPILL < last.end && !inside {
+                    let end = std::mem::replace(&mut last.end, c);
+                    out.push(c..end);
+                }
             }
         }
-        vec![]
+        out
+    }
+
+    /// なじませるための端が、隣の直した所に少しかかっただけなら、その分を外す。
+    fn clear_of_spots(&self, r: &Range) -> Range {
+        let mut r = r.clone();
+        for x in self.spots.iter().map(Spot::range) {
+            let over = x.end.min(r.end).saturating_sub(x.start.max(r.start));
+            if over > 0 && over <= SPILL.min(r.len() / 2).min(x.len() / 2) {
+                if x.start < r.start { r.start = x.end } else { r.end = x.start }
+            }
+        }
+        r
+    }
+
+    /// 重なる範囲をまとめて 1 つにし、その番号を返す。今までのバリアントは全て残る。
+    fn join(&mut self, hit: &[usize], u: Range) -> usize {
+        let cut = |e: &Doc, like: Take| e.take(&(u.start..(u.end + e.len()).saturating_sub(self.len())), like);
+        let mut old = self.clone();
+        hit.iter().for_each(|i| old.enter(*i, 0));
+        let mut one = Spot { start: sec(u.start), end: sec(u.end), now: 0, takes: vec![cut(&old, Take::default())] };
+        for &i in hit {
+            let s = &self.spots[i];
+            for (k, t) in s.takes.iter().enumerate().skip(1) {
+                let mut e = self.clone();
+                if k != s.now {
+                    e.enter(i, k);
+                } else if one.now > 0 {
+                    // 今の状態は、もう入れてある
+                    continue;
+                } else {
+                    one.now = one.takes.len();
+                }
+                one.takes.push(cut(&e, Take { id: Take::default().id, pcm: Pcm::default(), ..t.clone() }));
+            }
+        }
+        let mut n = 0..;
+        self.spots.retain(|_| !hit.contains(&n.next().unwrap()));
+        self.spots.push(one);
+        self.spots.len() - 1
+    }
+
+    /// バリアントの範囲を、実際に音が違う所まで狭める。
+    pub fn tighten(&mut self) {
+        for s in &mut self.spots {
+            let Some((old, rest)) = s.takes.split_first() else { continue };
+            let n = old.pcm.len();
+            if n != s.range().len() || rest.iter().any(|t| t.pcm.len() != n) {
+                continue;
+            }
+            let differs = |i: &usize| rest.iter().any(|t| (0..2).any(|c| (t.pcm[*i][c] - old.pcm[*i][c]).abs() > 1e-5));
+            let (Some(a), Some(b)) = ((0..n).find(differs), (0..n).rev().find(differs)) else { continue };
+            let (a, b) = (a.saturating_sub(BLEND), (b + 1 + BLEND).min(n));
+            if n - (b - a) < SPILL / 2 {
+                continue;
+            }
+            let (x, y) = (sec(a), sec(b));
+            for t in &mut s.takes {
+                let lines = t.lines.iter().filter(|l| within(l, x, y)).map(|l| Line { text: l.text.clone(), start: l.start - x, end: l.end - x }).collect();
+                *t = Take { id: Take::default().id, lines, pcm: t.pcm[a..b].to_vec().into(), ..t.clone() };
+            }
+            let at = s.range().start;
+            (s.start, s.end) = (sec(at + a), sec(at + b));
+        }
     }
 
     /// 今入っているバリアントに、その後の編集を写し取る。
@@ -489,16 +551,27 @@ impl Doc {
         *self = d;
     }
 
-    /// 直した結果 new(同じ長さ)の範囲 r を、区間ごとのバリアントとして加える。pick なら、それに切り替える。
+    /// 直した結果 new(同じ長さ)の範囲 r を、バリアントとして加える。pick なら、それに切り替える。
     pub fn add_take(&self, r: &Range, new: &Doc, like: &Take, pick: bool) -> Doc {
         let mut d = self.settled();
-        for c in d.cells(&d.clamp(r)) {
-            let i = d.spots.iter().position(|s| s.range() == c).unwrap_or_else(|| {
-                let old = d.take(&c, Take::default());
-                d.spots.push(Spot { start: sec(c.start), end: sec(c.end), now: 0, takes: vec![old] });
-                d.spots.len() - 1
-            });
-            d.spots[i].takes.push(new.take(&c, Take { id: Take::default().id, fresh: true, ..like.clone() }));
+        for c in d.pieces(&d.clamp(r)) {
+            let c = d.clear_of_spots(&c);
+            if c.is_empty() {
+                continue;
+            }
+            let ranges: Vec<Range> = d.spots.iter().map(Spot::range).collect();
+            let hit: Vec<usize> = (0..ranges.len()).filter(|i| ranges[*i].start < c.end && c.start < ranges[*i].end).collect();
+            let u = hit.iter().fold(c, |u, i| u.start.min(ranges[*i].start)..u.end.max(ranges[*i].end));
+            let i = match hit[..] {
+                [] => {
+                    let old = d.take(&u, Take::default());
+                    d.spots.push(Spot { start: sec(u.start), end: sec(u.end), now: 0, takes: vec![old] });
+                    d.spots.len() - 1
+                }
+                [i] if ranges[i] == u => i,
+                _ => d.join(&hit, u.clone()),
+            };
+            d.spots[i].takes.push(new.take(&u, Take { id: Take::default().id, fresh: true, ..like.clone() }));
             if pick {
                 d.enter(i, d.spots[i].takes.len() - 1);
             }
@@ -721,40 +794,98 @@ mod tests {
         assert!((cross(&up.render()) / base - 2.0).abs() < 0.06, "{}", cross(&up.render()) / base);
     }
 
+    /// 範囲 r を音の大きさ v で塗り、直した結果として加える。
+    fn fixed(d: &Doc, r: std::ops::Range<f32>, v: f32, pick: bool) -> Doc {
+        let r = samples(r.start)..samples(r.end);
+        d.add_take(&r, &d.replace(&r, &vec![[v; 2]; r.len()], 0.0), &Take { origin: "直し".into(), ..Default::default() }, pick)
+    }
+
+    fn marks(d: &Doc) -> Vec<(f32, f32, usize, usize)> {
+        d.spots.iter().map(|s| (s.start, s.end, s.now, s.takes.len())).collect()
+    }
+
     #[test]
-    fn 直した所を区間ごとに切り替えられる() {
+    fn 直した所だけを切り替えられる() {
         let d = doc();
-        // 2.5〜6 秒を直すと、verse と chorus の両方に付く
+        let p = d.render();
+        // 区間をまたいでも、直した範囲そのものに付く
         let r = samples(2.5)..samples(6.0);
         let mut new = d.replace(&r, &vec![[0.1; 2]; r.len()], 0.0);
         new.lines[1].text = "新".into();
-        let e = d.add_take(&r, &new, &Take { origin: "直し".into(), ..Default::default() }, true);
-        assert_eq!(e.spots.iter().map(|s| (s.start, s.end, s.now, s.takes.len())).collect::<Vec<_>>(), [(0.0, 4.0, 1, 2), (4.0, 10.0, 1, 2)]);
-        assert_eq!((e.lines[1].text.as_str(), e.render()[samples(5.0)][0]), ("新", 0.1));
-        // chorus だけ元に戻す
-        let f = e.choose(1, 0);
-        let (p, q) = (d.render(), f.render());
-        assert_eq!((f.lines[1].text.as_str(), q[samples(3.5)][0], q[samples(5.0)]), ("二", 0.1, p[samples(5.0)]));
-        assert_eq!((f.len(), f.spots[0].now, f.spots[1].now), (d.len(), 1, 0));
+        let e = d.add_take(&r, &new, &Take::default(), true);
+        assert_eq!((marks(&e), e.lines[1].text.as_str(), e.render()[samples(5.0)][0]), (vec![(2.5, 6.0, 1, 2)], "新", 0.1));
+        let f = e.choose(0, 0);
+        assert_eq!((f.lines[1].text.as_str(), f.len()), ("二", d.len()));
+        // 離れた所を直すと別の範囲になる。端が少しかかっただけの分は外す
+        let g = fixed(&e, 5.5..9.0, 0.2, true);
+        assert_eq!(marks(&g), [(2.5, 6.0, 1, 2), (6.0, 9.0, 1, 2)]);
         // 何度切り替えても、元の音は境目までぴったり戻り、バリアントも同じ音になる
-        assert!(f.choose(0, 0).choose(0, 1).choose(1, 1).choose(1, 0).choose(0, 0).render() == p);
-        assert!(f.choose(0, 0).choose(1, 1).choose(0, 1).render() == e.render());
-        // 選ばずに足すだけなら音は変わらない。少しはみ出しただけの隣には付かない
-        let g = f.add_take(&(samples(4.0)..samples(10.0)), &new, &Take::default(), false).add_take(&(samples(0.0)..samples(4.5)), &new, &Take::default(), false);
-        assert!(g.render() == q && g.spots[1].takes.len() == 3 && g.spots[1].takes[2].fresh && g.spots[0].takes.len() == 3);
+        assert!(g.choose(0, 0).choose(0, 1).choose(1, 0).choose(1, 1).choose(0, 0).choose(1, 0).render() == p);
+        assert!(g.choose(1, 0).choose(0, 0).choose(1, 1).choose(0, 1).render() == g.render());
+        // 選ばずに足すだけなら音は変わらない
+        let h = fixed(&g, 2.5..6.0, 0.3, false);
+        assert!(h.render() == g.render() && marks(&h)[0] == (2.5, 6.0, 1, 3) && h.spots[0].takes[2].fresh);
+        // 消す
+        let k = h.drop_take(0, 1);
+        assert_eq!((marks(&k)[0], k.drop_take(0, 1).spots.len()), ((2.5, 6.0, 0, 2), 1));
+    }
+
+    #[test]
+    fn 重なる所を直しても今までのバリアントが残る() {
+        let d = Doc { sections: vec![], ..doc() };
+        let e = fixed(&d, 2.5..6.0, 0.1, true);
+        let f = fixed(&e, 4.0..9.0, 0.2, true);
+        assert_eq!(marks(&f), [(2.5, 9.0, 2, 3)]);
+        assert!(f.choose(0, 0).render() == d.render());
+        let same = |a: &Doc, b: &Doc| a.render().iter().zip(b.render().iter()).enumerate().all(|(i, (x, y))| (x[0] - y[0]).abs() < 1e-5 || [2.5, 9.0].iter().any(|t| samples(*t).abs_diff(i) <= BLEND));
+        assert!(same(&f.choose(0, 1), &e));
+        // 離れた 2 か所にまたがると、どちらのバリアントも入る
+        let g = fixed(&fixed(&d, 0.0..2.0, 0.1, true), 7.0..9.0, 0.2, false);
+        let h = fixed(&g, 0.5..8.5, 0.3, false);
+        assert_eq!(marks(&h), [(0.0, 9.0, 1, 4)]);
+        assert!(h.render() == g.render() && same(&h.choose(0, 2), &g.choose(1, 1)));
+        // 長さの違うものが混ざっていてもよい
+        let x = e.delete(&(samples(3.0)..samples(4.0)));
+        let y = fixed(&x, 2.0..4.5, 0.4, true);
+        assert_eq!((y.seconds(), y.choose(0, 0).seconds(), y.choose(0, 1).seconds()), (9.0, 10.0, 9.0));
+    }
+
+    #[test]
+    fn 区間を丸ごと直すと区間ごとに切り替えられる() {
+        let d = doc();
+        let e = fixed(&d, 0.0..10.0, 0.1, true);
+        assert_eq!(marks(&e), [(0.0, 4.0, 1, 2), (4.0, 10.0, 1, 2)]);
         // 入れた後の編集は、別のものに替えて戻しても残る。長さが変わっていてもよい
-        let h = g.choose(0, 1).silence(&(samples(1.0)..samples(2.0))).delete(&(samples(2.0)..samples(3.0)));
+        let h = e.silence(&(samples(1.0)..samples(2.0))).delete(&(samples(2.0)..samples(3.0)));
         let k = h.choose(0, 0);
         assert_eq!((h.seconds(), k.seconds(), k.sections[1].start, k.lines[1].start), (9.0, 10.0, 4.0, 5.0));
         let k = k.choose(0, 1);
         assert_eq!((k.seconds(), k.render()[samples(1.5)][0]), (9.0, 0.0));
-        // 消す
-        let k = g.drop_take(1, 1);
-        assert_eq!((k.spots[1].takes.len(), k.drop_take(1, 1).spots.len()), (2, 1));
-        assert!(g.drop_take(0, 1).spots[0].now == 0);
-        // 区間の分からない曲では、直した範囲そのものに付く
-        let n = Doc { sections: vec![], ..d.clone() }.add_take(&r, &new, &Take::default(), true);
-        assert_eq!((n.spots.len(), n.spots[0].range()), (1, r));
+        // 1 つの区間と、その少し外までなら分けない
+        assert_eq!(marks(&fixed(&d, 3.5..10.0, 0.1, true)), [(3.5, 10.0, 1, 2)]);
+    }
+
+    #[test]
+    fn 範囲を音の違う所まで狭める() {
+        let d = doc();
+        let r = samples(5.0)..samples(6.0);
+        let new = d.replace(&r, &vec![[2.0; 2]; r.len()], 0.0);
+        let wide = samples(4.0)..samples(10.0);
+        let mut e = d.add_take(&wide, &new, &Take::default(), true);
+        let was = e.render();
+        e.tighten();
+        let s = &e.spots[0];
+        assert!((s.start - 4.99).abs() < 1e-3 && (s.end - 6.01).abs() < 1e-3 && s.takes[0].lines[0].text == "二", "{} {}", s.start, s.end);
+        assert!((s.takes[0].lines[0].start - 0.01).abs() < 1e-3);
+        let near = |a: Pcm, b: &Pcm| a.len() == b.len() && a.iter().zip(b.iter()).all(|(a, b)| (a[0] - b[0]).abs() < 1e-6);
+        assert!(near(e.render(), &was) && near(e.choose(0, 0).render(), &d.render()) && near(e.choose(0, 0).choose(0, 1).render(), &was));
+        // 狭めた後で同じ所をもう一度直しても、1 つの範囲にまとまり、前のものも残る
+        let again = d.replace(&r, &vec![[0.3; 2]; r.len()], 0.0);
+        let mut f = e.add_take(&(samples(4.5)..samples(6.5)), &again, &Take::default(), true);
+        f.tighten();
+        assert_eq!((f.spots.len(), f.spots[0].takes.len(), f.spots[0].now), (1, 3, 2));
+        assert!((f.spots[0].start - 4.99).abs() < 0.02 && (f.spots[0].end - 6.01).abs() < 0.02, "{:?}", marks(&f));
+        assert!(near(f.render(), &again.render()) && near(f.choose(0, 1).render(), &was) && near(f.choose(0, 0).render(), &d.render()));
     }
 
     #[test]
