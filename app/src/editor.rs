@@ -111,10 +111,24 @@ fn secs(n: usize) -> f32 {
     n as f32 / RATE as f32
 }
 
+/// 次に開いたときまで覚えておくもの。
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+struct Kept {
+    song: Option<String>,
+    sel: Option<Range>,
+    nums: HashMap<String, f32>,
+    curve: usize,
+}
+
+const CURVES: [Curve; 3] = [Curve::Linear, Curve::Smooth, Curve::Exp];
+
 impl Editor {
     pub fn new(studio: Entity<Studio>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let k: Kept = if studio.read(cx).settings.view.contains_key("editor") { studio.read(cx).kept("editor") } else { Kept { curve: 1, ..Default::default() } };
         let mut nums = HashMap::new();
         for (key, s, v) in NUMS {
+            let v = k.nums.get(*key).unwrap_or(v);
             let s = NumSpec { label: s.label, unit: s.unit, zero: s.zero, range: s.range, step: s.step };
             nums.insert(*key, cx.new(|cx| Num::new(s, *v, window, cx)));
         }
@@ -129,17 +143,13 @@ impl Editor {
                 Event::Edit { song, out, splice, base_len } => this.receive(song, out, *splice, *base_len, cx),
                 _ => {}
             }),
-            cx.subscribe(&note, |this: &mut Self, i, e: &InputEvent, cx| {
+            cx.subscribe(&note, |this: &mut Self, _, e: &InputEvent, cx| {
                 if matches!(e, InputEvent::Blur | InputEvent::PressEnter { .. }) {
-                    let t = i.read(cx).value().to_string();
-                    if let Some(o) = this.open.as_ref().filter(|o| o.song.note != t) {
-                        let id = o.song.id.clone();
-                        this.studio.update(cx, |s, cx| s.update_song(&id, |s| s.note = t, cx));
-                    }
+                    this.keep_note(cx);
                 }
             }),
         ];
-        Self {
+        let mut me = Self {
             studio,
             open: None,
             loading: None,
@@ -151,7 +161,7 @@ impl Editor {
             repeat: false,
             busy: false,
             tool: None,
-            curve: Curve::Smooth,
+            curve: CURVES[k.curve.min(2)],
             nums,
             note,
             note_sync: false,
@@ -159,6 +169,37 @@ impl Editor {
             mini: Default::default(),
             menu: None,
             _subs,
+        };
+        // 前に開いていた曲と範囲から始める
+        if let Some(id) = k.song {
+            me.open_at(&id, k.sel, cx);
+        }
+        me
+    }
+
+    /// 開いている曲、範囲、道具の値を覚えておく。
+    pub fn keep(&mut self, cx: &mut Context<Self>) {
+        self.keep_note(cx);
+        // 読み込み中は、まだ前の値しか分からないので触らない
+        if self.loading.is_some() {
+            return;
+        }
+        let k = Kept {
+            song: self.open.as_ref().map(|o| o.song.id.clone()),
+            sel: self.sel.clone(),
+            nums: self.nums.iter().map(|(k, n)| (k.to_string(), n.read(cx).value)).collect(),
+            curve: self.curve as usize,
+        };
+        self.studio.update(cx, |s, _| s.keep("editor", k));
+    }
+
+    /// 書きかけのメモを曲に残す。
+    fn keep_note(&mut self, cx: &mut Context<Self>) {
+        let t = self.note.read(cx).value().to_string();
+        // note_sync の間は、欄にまだ前の曲のメモが入っている
+        if let Some(o) = self.open.as_ref().filter(|o| !self.note_sync && o.song.note != t) {
+            let id = o.song.id.clone();
+            self.studio.update(cx, |s, cx| s.update_song(&id, |s| s.note = t, cx));
         }
     }
 
@@ -171,9 +212,14 @@ impl Editor {
     }
 
     pub fn open(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.open_at(id, None, cx);
+    }
+
+    fn open_at(&mut self, id: &str, sel: Option<Range>, cx: &mut Context<Self>) {
         if self.open.as_ref().is_some_and(|o| o.song.id == id) {
             return;
         }
+        self.keep_note(cx);
         // 直しかけの曲から移るときは、失わないように保存しておく
         if self.dirty() {
             self.save(cx);
@@ -199,7 +245,7 @@ impl Editor {
                     Ok((song, pcm, peaks)) => {
                         let doc = Doc::new(&pcm, song.lines.clone(), song.sections.clone());
                         this.view = (0., doc.len().max(1) as f64);
-                        this.sel = None;
+                        this.sel = sel.filter(|r| r.start < r.end && r.end <= doc.len());
                         this.tool = None;
                         this.note_sync = true;
                         let id = song.id.clone();
@@ -233,6 +279,7 @@ impl Editor {
     }
 
     pub fn close(&mut self, cx: &mut Context<Self>) {
+        self.keep_note(cx);
         if self.dirty() {
             self.save(cx);
         }
@@ -241,6 +288,7 @@ impl Editor {
         self.loading = None;
         self.sel = None;
         self.studio.update(cx, |s, _| s.player.set_repeat(None));
+        self.keep(cx);
         cx.emit(EditorEvent::Live(None));
         cx.notify();
     }
@@ -268,6 +316,7 @@ impl Editor {
                 range: self.sel.as_ref().map(|r| (secs(r.start), secs(r.end))),
             })
         });
+        self.keep(cx);
         cx.emit(EditorEvent::Live(live));
     }
 
@@ -1051,7 +1100,7 @@ impl Editor {
                     .when(self.sel.is_none(), |d| d.child(n("fade")))
                     .child(div().w(px(240.)).child(ui::segments("curve", &[(0, "直線"), (1, "なめらか"), (2, "急に")], self.curve as usize, move |v, _, cx| {
                         me.update(cx, |s, cx| {
-                            s.curve = [Curve::Linear, Curve::Smooth, Curve::Exp][v];
+                            s.curve = CURVES[v];
                             cx.notify();
                         })
                         .ok();

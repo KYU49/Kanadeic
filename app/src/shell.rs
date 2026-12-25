@@ -72,6 +72,9 @@ impl Shell {
         let me = cx.entity().downgrade();
         window.on_window_should_close(cx, move |_, cx| {
             me.update(cx, |s, cx| {
+                s.list.update(cx, |l, cx| l.finish_rename(cx));
+                s.editor.update(cx, |e, cx| e.keep(cx));
+                s.studio.update(cx, |s, _| s.settle());
                 s.editor.update(cx, |e, cx| e.close(cx));
                 s.studio.update(cx, |s, _| s.shutdown());
             })

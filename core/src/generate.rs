@@ -131,42 +131,68 @@ pub fn run(engine: &Engine, job: &Job, cancel: &AtomicBool, mut each: impl FnMut
         r.duration = writer::span(&r.lyrics, r.bpm, &r.timesignature);
         engine.note(&format!("歌詞の量から、長さを {} 秒にしました", r.duration));
     }
-    if job.think && lm_applies(&job.request.task_type) && job.request.audio_codes.is_empty() {
-        reqs = think(engine, job, reqs, cancel)?;
-    }
     let reference = Pcm::reference(&job.references);
-    // 長い曲を並べると VRAM があふれるので、合計の長さでも抑える
-    let longest = reqs.iter().map(|r| r.duration).fold(0f32, f32::max).max(job.source.as_ref().map_or(0.0, |s| s.pcm.seconds()));
-    let mut batch = job.max_batch.max(1).min(((600.0 / longest.max(30.0)) as usize).max(1));
-    let mut done = 0;
-    while done < reqs.len() {
-        let part = &reqs[done..(done + batch).min(reqs.len())];
-        // エンジンは 1 回にひとつの長さしか作れないので、同じ長さの曲だけをまとめる
-        let part = &part[..part.iter().take_while(|r| r.duration == part[0].duration).count()];
-        let src = job.source.as_ref().map_or(Source::None, Input::source);
-        let rf = reference.as_ref().map_or(Source::None, Source::Pcm);
-        let made = match synth_sound(engine, part, src, rf, cancel) {
-            Ok(m) => m,
-            // まとめて作れなかったら 1 曲ずつに落としてやり直す
-            Err(e) if batch > 1 && !cancel.load(Ordering::Relaxed) && format!("{e}").contains("メモリ") => {
-                batch = 1;
-                continue;
-            }
-            Err(e) => return Err(e),
-        };
-        if made.len() != part.len() {
-            bail!("頼んだ曲数と返ってきた曲数が違います");
+    let rf = reference.as_ref().map_or(Source::None, Source::Pcm);
+    let mut redo = vec![];
+    let made = make(engine, job, &reqs, rf, cancel, |i, r, out| {
+        if fitted && missed(&out.lines) > 0 {
+            // 作り直しは時間がかかるので後に回し、歌えている曲から先に渡す
+            redo.push((i, r.clone(), out));
+            return Ok(());
         }
-        for (r, m) in part.iter().zip(made) {
-            let mut out = finish(engine, job, r, m, cancel)?;
-            if fitted {
-                out = sing_all(engine, job, r, rf, out, cancel)?;
+        each(i, out)
+    });
+    for (i, r, out) in redo {
+        // 途中で止まっても、できている曲は残す
+        each(i, if made.is_ok() { sing_all(engine, job, &r, rf, out, cancel) } else { out })?;
+    }
+    made?;
+    if cancel.load(Ordering::Relaxed) {
+        bail!("中止しました");
+    }
+    Ok(())
+}
+
+/// 設計図から音までを、できた曲から順に渡す。
+fn make(engine: &Engine, job: &Job, reqs: &[Request], rf: Source, cancel: &AtomicBool, mut each: impl FnMut(usize, &Request, Output) -> Result<()>) -> Result<()> {
+    let plan = job.think && lm_applies(&job.request.task_type) && job.request.audio_codes.is_empty();
+    // 設計図は、エンジンの受け取れる数(--max-batch)ずつ作っては音にする。使い回すなら全部で 1 つ
+    let chunk = if plan && job.think_each { job.lm_chunk.clamp(1, job.max_batch.max(1)) } else { reqs.len() };
+    let mut max = job.max_batch;
+    let mut done = 0;
+    for (c, part) in reqs.chunks(chunk).enumerate() {
+        let planned = if plan { think(engine, job, part, (c * job.lm_chunk) as i64, cancel)? } else { part.to_vec() };
+        let mut rest = &planned[..];
+        while let Some(first) = rest.first() {
+            let long = first.duration.max(job.source.as_ref().map_or(0.0, |s| s.pcm.seconds()));
+            // エンジンは 1 回にひとつの長さしか作れないので、同じ長さの曲だけをまとめる
+            let n = rest.iter().take(together(long, first.inference_steps, max)).take_while(|r| r.duration == first.duration).count();
+            let src = job.source.as_ref().map_or(Source::None, Input::source);
+            let made = match synth_sound(engine, &rest[..n], src, rf, cancel) {
+                Ok(m) => m,
+                // まとめて作れなかったら 1 曲ずつに落としてやり直す
+                Err(e) if n > 1 && !cancel.load(Ordering::Relaxed) && format!("{e}").contains("メモリ") => {
+                    max = 1;
+                    continue;
+                }
+                Err(e) => return Err(e),
+            };
+            if made.len() != n {
+                bail!("頼んだ曲数と返ってきた曲数が違います");
             }
-            each(done, out)?;
-            done += 1;
+            for (r, m) in rest.iter().zip(made) {
+                each(done, r, finish(engine, job, r, m, cancel)?)?;
+                done += 1;
+            }
+            rest = &rest[n..];
         }
     }
     Ok(())
+}
+
+/// 一度に音にする曲数。まとめて速くなるのは数秒で終わる曲だけで、ほかは最初の曲が待たされるだけになる。
+fn together(seconds: f32, steps: i32, max: usize) -> usize {
+    if seconds * steps.max(8) as f32 > 500.0 { 1 } else { max.max(1) }
 }
 
 /// 歌われなかった行の数。
@@ -175,7 +201,7 @@ pub fn missed(lines: &[Line]) -> usize {
 }
 
 /// 長さが自動の曲で歌い残しがあれば、少し長くして作り直し、一番よく歌えたものを選ぶ。
-fn sing_all(engine: &Engine, job: &Job, r: &Request, rf: Source, first: Output, cancel: &AtomicBool) -> Result<Output> {
+fn sing_all(engine: &Engine, job: &Job, r: &Request, rf: Source, first: Output, cancel: &AtomicBool) -> Output {
     let base = first.pcm.seconds();
     let mut best = first;
     for k in 1..=2 {
@@ -186,19 +212,27 @@ fn sing_all(engine: &Engine, job: &Job, r: &Request, rf: Source, first: Output, 
         let long = ((base * (1.0 + 0.08 * k as f32) / 5.0).ceil() * 5.0).min(600.0);
         engine.note(&format!("歌われなかった行が {n} 行あるので、{long} 秒で作り直します({k} 回目)"));
         let mut ask = Request { duration: long, seed: (r.seed + k * 7919) & 0xffff_ffff, ..r.clone() };
-        if job.think {
-            // 設計図も別の種で考え直す
-            ask.audio_codes.clear();
-            ask.lm_seed = job.request.lm_seed;
-            ask = think(engine, job, vec![ask], cancel)?.remove(0);
-        }
-        let m = synth_sound(engine, std::slice::from_ref(&ask), Source::None, rf, cancel)?.remove(0);
-        let out = finish(engine, job, &ask, m, cancel)?;
-        if !out.lines.is_empty() && missed(&out.lines) < n {
-            best = out;
+        let mut again = || -> Result<Output> {
+            if job.think {
+                // 設計図も別の種で考え直す
+                ask.audio_codes.clear();
+                ask.lm_seed = job.request.lm_seed;
+                ask = think(engine, job, std::slice::from_ref(&ask), 0, cancel)?.remove(0);
+            }
+            let m = synth_sound(engine, std::slice::from_ref(&ask), Source::None, rf, cancel)?.remove(0);
+            finish(engine, job, &ask, m, cancel)
+        };
+        match again() {
+            Ok(out) if !out.lines.is_empty() && missed(&out.lines) < n => best = out,
+            Ok(_) => {}
+            // 作り直せなくても、先にできた曲は残す
+            Err(e) => {
+                engine.note(&format!("作り直せませんでした: {e:#}"));
+                break;
+            }
         }
     }
-    Ok(best)
+    best
 }
 
 /// 説明を英語に直し、おまかせの歌詞を書く。
@@ -256,33 +290,22 @@ fn synth_sound(engine: &Engine, reqs: &[Request], src: Source, rf: Source, cance
     Ok(made)
 }
 
-fn think(engine: &Engine, job: &Job, reqs: Vec<Request>, cancel: &AtomicBool) -> Result<Vec<Request>> {
+/// 設計図を作る。first は、この組の先頭が全体の何番目の種にあたるか。
+fn think(engine: &Engine, job: &Job, reqs: &[Request], first: i64, cancel: &AtomicBool) -> Result<Vec<Request>> {
     let plan = |r: &Request| Request { lm_seed: if r.lm_seed >= 0 { r.lm_seed } else { r.seed }, ..r.clone() };
     if !job.think_each {
         let one = engine.lm(&[plan(&reqs[0])], cancel)?.remove(0);
         return Ok(reqs.iter().map(|r| Request { seed: r.seed, ..one.clone() }).collect());
     }
-    let mut out = vec![];
-    // エンジンの受け取れる数(--max-batch)を超えないように分ける
-    for (c, part) in reqs.chunks(job.lm_chunk.clamp(1, job.max_batch.max(1))).enumerate() {
-        let ask: Vec<Request> = part
-            .iter()
-            .enumerate()
-            .map(|(i, r)| {
-                let mut r = plan(r);
-                if job.request.lm_seed >= 0 {
-                    r.lm_seed += (c * job.lm_chunk + i) as i64;
-                }
-                r
-            })
-            .collect();
-        let got = engine.lm(&ask, cancel)?;
-        if got.len() != part.len() {
-            bail!("設計図の数が合いません");
-        }
-        out.extend(got.into_iter().zip(part).map(|(g, r)| Request { seed: r.seed, ..g }));
+    let mut ask: Vec<Request> = reqs.iter().map(plan).collect();
+    if job.request.lm_seed >= 0 {
+        ask.iter_mut().zip(first..).for_each(|(r, k)| r.lm_seed += k);
     }
-    Ok(out)
+    let got = engine.lm(&ask, cancel)?;
+    if got.len() != reqs.len() {
+        bail!("設計図の数が合いません");
+    }
+    Ok(got.into_iter().zip(reqs).map(|(g, r)| Request { seed: r.seed, ..g }).collect())
 }
 
 fn finish(engine: &Engine, job: &Job, r: &Request, m: Rendered, cancel: &AtomicBool) -> Result<Output> {
@@ -506,6 +529,11 @@ mod tests {
         let q = polish(&p, &Finish { normalize: Some(0.0), fade_in: 0.1, fade_out: 0.1, only: None });
         assert_eq!((q[0][0], q[24000][0], q[47999][0]), (0.0, 1.0, 0.0));
         assert!((q[2400][0] - 0.5).abs() < 0.01);
+    }
+
+    #[test]
+    fn まとめて作るのは短く済む曲だけ() {
+        assert_eq!((together(30.0, 8, 2), together(180.0, 8, 2), together(30.0, 60, 2), together(30.0, 8, 0)), (2, 1, 1, 1));
     }
 
     #[test]

@@ -162,6 +162,8 @@ pub struct Studio {
     next_id: u64,
     load_seq: u64,
     save_at: Option<Instant>,
+    /// 終わる途中。片付けで空になった欄を保存しないための印
+    closing: bool,
 }
 
 impl Studio {
@@ -211,6 +213,7 @@ impl Studio {
             next_id: 0,
             load_seq: 0,
             save_at: None,
+            closing: false,
         };
         me.open_api();
         me
@@ -252,8 +255,30 @@ impl Studio {
         self.save_at.get_or_insert(Instant::now() + Duration::from_millis(700));
     }
 
+    /// 画面の入力の続きを覚えておく。
+    pub fn keep(&mut self, view: &str, v: impl serde::Serialize) {
+        let v = serde_json::to_value(v).unwrap_or_default();
+        if !self.closing && self.settings.view.get(view) != Some(&v) {
+            self.settings.view.insert(view.into(), v);
+            self.save_settings();
+        }
+    }
+
+    /// 覚えておいた続き。無いか読めなければ空から始める。
+    pub fn kept<T: serde::de::DeserializeOwned + Default>(&self, view: &str) -> T {
+        self.settings.view.get(view).and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default()
+    }
+
+    /// 今の入力を保存し、この後の変化は保存しない。画面を片付ける前に呼ぶ。
+    pub fn settle(&mut self) {
+        self.save_at.get_or_insert(Instant::now());
+        self.flush();
+        self.closing = true;
+    }
+
     pub fn flush(&mut self) {
         if self.save_at.take().is_some()
+            && !self.closing
             && let Err(e) = self.settings.save()
         {
             self.say_error(trf("設定を保存できません: {}", &[&format!("{e:#}")]));
@@ -614,8 +639,6 @@ impl Studio {
         self.dl_cancel.store(true, Ordering::Relaxed);
         self.trainer.stop();
         self.engine.stop();
-        self.save_at.get_or_insert(Instant::now());
-        self.flush();
     }
 }
 
@@ -630,6 +653,7 @@ fn run(engine: &Engine, lib: &Library, work: Work, tx: &Sender<Msg>, cancel: &At
     match work {
         Work::Make { plan, edit } => {
             let mut last = Instant::now();
+            let mut made = 0;
             generate::run(engine, &plan.job, cancel, |i, out| {
                 let took = last.elapsed().as_secs_f32();
                 last = Instant::now();
@@ -655,7 +679,8 @@ fn run(engine: &Engine, lib: &Library, work: Work, tx: &Sender<Msg>, cancel: &At
                         let _ = tx.send(Msg::Song(Box::new(s)));
                     }
                 }
-                let _ = tx.send(Msg::Made(i + 1));
+                made += 1;
+                let _ = tx.send(Msg::Made(made));
                 Ok(())
             })
         }

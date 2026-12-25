@@ -248,6 +248,19 @@ impl Num {
                         Err(_) => this.show(window, cx),
                     }
                 }
+                // 打っている途中でも値は受け取る(欄の見た目は、離れたときに整える)
+                InputEvent::Change => {
+                    let t = input.read(cx).value().to_string();
+                    if let Ok(v) = t.trim().parse::<f32>()
+                        && t != this.text()
+                        && v != this.value
+                        && (this.min..=this.max).contains(&v)
+                    {
+                        this.value = v;
+                        this.slider.update(cx, |s, cx| s.set_value(v, window, cx));
+                        cx.emit(Changed(v));
+                    }
+                }
                 _ => {}
             }),
         ];

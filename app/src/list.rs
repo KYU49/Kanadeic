@@ -19,8 +19,9 @@ pub enum ListEvent {
 
 impl EventEmitter<ListEvent> for SongList {}
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 enum Sort {
+    #[default]
     New,
     Title,
     Score,
@@ -81,9 +82,17 @@ pub fn export_songs(studio: &Entity<Studio>, ids: Vec<String>, format: export::F
 
 impl SongList {
     pub fn new(studio: Entity<Studio>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder(tr("曲名・説明・歌詞を探す")));
-        let _subs = vec![cx.observe(&studio, |_, _, cx| cx.notify()), cx.subscribe(&search, |_, _, _: &InputEvent, cx| cx.notify())];
-        Self { studio, search, rename: None, favorites: false, sort: Sort::New, picked: HashSet::new(), menu: None, _subs }
+        let (words, favorites, sort): (String, bool, Sort) = studio.read(cx).kept("list");
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder(tr("曲名・説明・歌詞を探す")).default_value(words));
+        let _subs = vec![cx.observe(&studio, |_, _, cx| cx.notify()), cx.subscribe(&search, |this: &mut Self, _, _: &InputEvent, cx| this.touched(cx))];
+        Self { studio, search, rename: None, favorites, sort, picked: HashSet::new(), menu: None, _subs }
+    }
+
+    /// 絞り込みが変わった。次に開いたときのために覚えておく。
+    fn touched(&mut self, cx: &mut Context<Self>) {
+        let words = self.search.read(cx).value().to_string();
+        self.studio.update(cx, |s, _| s.keep("list", (words, self.favorites, self.sort)));
+        cx.notify();
     }
 
     fn visible(&self, cx: &App) -> Vec<Song> {
@@ -109,19 +118,24 @@ impl SongList {
         v
     }
 
+    /// 打ちかけの名前を曲に付ける。
+    pub fn finish_rename(&mut self, cx: &mut Context<Self>) {
+        if let Some((id, input, _)) = self.rename.take() {
+            let t = input.read(cx).value().trim().to_string();
+            if !t.is_empty() {
+                self.studio.update(cx, |s, cx| s.update_song(&id, |s| s.title = t, cx));
+            }
+            cx.notify();
+        }
+    }
+
     fn begin_rename(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
         let title = self.studio.read(cx).song(&id).map(|s| s.title.clone()).unwrap_or_default();
         let input = cx.new(|cx| InputState::new(window, cx).default_value(title));
         input.update(cx, |i, cx| i.focus(window, cx));
-        let sub = cx.subscribe(&input, |this: &mut Self, i, e: &InputEvent, cx| {
+        let sub = cx.subscribe(&input, |this: &mut Self, _, e: &InputEvent, cx| {
             if matches!(e, InputEvent::PressEnter { .. } | InputEvent::Blur) {
-                let t = i.read(cx).value().trim().to_string();
-                if let Some((id, ..)) = this.rename.take()
-                    && !t.is_empty()
-                {
-                    this.studio.update(cx, |s, cx| s.update_song(&id, |s| s.title = t, cx));
-                }
-                cx.notify();
+                this.finish_rename(cx);
             }
         });
         self.rename = Some((id, input, sub));
@@ -168,12 +182,12 @@ impl SongList {
         bar.child(div().flex_1().max_w(px(360.)).child(ui::input(&self.search)))
             .child(ui::chip("favorites", "お気に入りだけ", self.favorites).on_click(cx.listener(|this, _, _, cx| {
                 this.favorites = !this.favorites;
-                cx.notify();
+                this.touched(cx);
             })))
             .child(div().w(px(200.)).child(ui::segments("sort", &[(Sort::New, "新しい順"), (Sort::Title, "名前"), (Sort::Score, "点数")], self.sort, move |v, _, cx| {
                 me.update(cx, |this, cx| {
                     this.sort = v;
-                    cx.notify();
+                    this.touched(cx);
                 })
                 .ok();
             })))

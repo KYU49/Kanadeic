@@ -45,6 +45,8 @@ pub struct Settings {
     /// 前回の生成フォーム
     pub form: serde_json::Value,
     pub train: serde_json::Value,
+    /// 画面ごとの続き(選んだ曲、書きかけ、検索の言葉など)
+    pub view: serde_json::Map<String, serde_json::Value>,
     pub trainer_dir: PathBuf,
     /// 外のプログラムや AI からの依頼を受け付けるか(この PC の中だけ)
     pub api: bool,
@@ -82,6 +84,7 @@ impl Default for Settings {
             score_scale: 0.5,
             form: serde_json::Value::Null,
             train: serde_json::Value::Null,
+            view: Default::default(),
             trainer_dir: config_dir().join("ACE-Step-1.5"),
             api: false,
             api_port: 17860,
