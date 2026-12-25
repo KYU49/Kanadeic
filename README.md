@@ -102,17 +102,11 @@ Windows 11、Rust 1.95 以上、Visual Studio 2022 以降の C++、CUDA Toolkit�
 ```powershell
 # エンジン(最初の 1 回。acestep.cpp と llama.cpp を取得してビルドします。10 分ほどかかります)
 powershell -ExecutionPolicy Bypass -File engine/build.ps1
-# 本体
-cargo run --release -p kanadeic
-```
-
-配布用の一式(`dist/Kanadeic`)を作るとき:
-
-```powershell
+# 本体(dist/Kanadeic.exe ができます)
 powershell -ExecutionPolicy Bypass -File dist.ps1
 ```
 
-CUDA Toolkit の入っていないパソコンへ渡すなら `-Cuda` を付けます(必要な DLL も入れます)。
+起動するのは `dist/Kanadeic.exe` です。人に渡すときは `-Zip` を付けると `Kanadeic.zip` もできます。CUDA Toolkit の入っていないパソコンへ渡すなら `-Cuda` も付けます(必要な DLL も入れます)。
 
 試験:
 
