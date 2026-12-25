@@ -263,6 +263,7 @@ impl SongList {
             .cursor_pointer()
             .border_b_1()
             .border_color(theme::line().opacity(0.6))
+            .when(s.fresh, |d| d.bg(theme::fresh()))
             .map(|d| if checked { d.bg(theme::picked()) } else { d.hover(|s| s.bg(theme::hover())) })
             .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
                 // Ctrl を押しながらなら、開かずに選ぶ

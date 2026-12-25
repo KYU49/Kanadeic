@@ -389,7 +389,7 @@ impl SettingsView {
             .child(row("復元の区切り").child(div().w(px(120.)).child(self.picks["vae_chunk"].clone())))
             .child(
                 row(if s.engine.is_running() { "動いています" } else { "止まっています" })
-                    .child(ui::button("stop-engine", "エンジンを止めてメモリを空ける", Kind::Outline).on_click(cx.listener(|this, _, _, cx| {
+                    .child(ui::button("stop-engine", "エンジンを止める", Kind::Outline).on_click(cx.listener(|this, _, _, cx| {
                         this.studio.update(cx, |s, cx| {
                             s.engine.stop();
                             cx.notify();
@@ -406,12 +406,12 @@ impl SettingsView {
     fn render_after(&self, cx: &Context<Self>) -> Div {
         let s = &self.studio.read(cx).settings;
         section("作るとき")
-            .child(self.toggle("translate", "日本語の説明を英語に直してから渡す", s.translate, cx, |s, v| s.translate = v))
+            .child(self.toggle("translate", "説明を英語に直して渡す", s.translate, cx, |s, v| s.translate = v))
             .child(self.toggle("auto-lrc", "歌詞の位置と曲の構成を調べる", s.auto_lrc, cx, |s, v| s.auto_lrc = v))
             .child(self.toggle("auto-score", "出来に点数を付ける", s.auto_score, cx, |s, v| s.auto_score = v))
             .child(row("点数の付け方").child(div().w(px(160.)).child(self.picks["score_scale"].clone())))
             .child(self.toggle("cd-rate", "書き出しを 44.1 kHz にする", s.cd_rate, cx, |s, v| s.cd_rate = v))
-            .child(self.toggle("export-json", "書き出すとき、作り方のファイル(JSON)も添える", s.export_json, cx, |s, v| s.export_json = v))
+            .child(self.toggle("export-json", "書き出しに JSON も添える", s.export_json, cx, |s, v| s.export_json = v))
             .child(self.dir_row("曲の保存場所", s.library_dir.display().to_string(), Dir::Library, cx))
     }
 

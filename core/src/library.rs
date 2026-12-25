@@ -27,6 +27,8 @@ pub struct Song {
     pub created: DateTime<Local>,
     pub duration: f32,
     pub favorite: bool,
+    /// 作ってから一度も再生していない
+    pub fresh: bool,
     /// どうやって作ったか(生成・カバー・取り込みなど)
     pub origin: String,
     pub parent: Option<String>,
@@ -55,6 +57,7 @@ impl Default for Song {
             created: Local::now(),
             duration: 0.0,
             favorite: false,
+            fresh: false,
             origin: String::new(),
             parent: None,
             request: Request::default(),
@@ -72,6 +75,11 @@ impl Default for Song {
 }
 
 impl Song {
+    /// 裏で書き換えている間に利用者が変えたものは、今の値を残す。
+    pub fn keeping(self, now: &Song) -> Self {
+        Self { title: now.title.clone(), favorite: now.favorite, fresh: now.fresh, note: now.note.clone(), ..self }
+    }
+
     pub fn is_instrumental(&self) -> bool {
         self.request.lyrics.trim().is_empty() || self.request.lyrics.trim() == crate::request::INSTRUMENTAL
     }
@@ -230,6 +238,9 @@ mod tests {
         lib.overwrite(&mut s, &vec![[1.5, 0.0]; 2400].into()).unwrap();
         assert!(lib.latent(&s).is_none() && lib.has_original(&s.id));
         assert_eq!(lib.load_audio(&s.id).unwrap()[0][0], 1.5);
+        let heard = Song { title: "聴いた".into(), fresh: false, ..s.clone() };
+        let late = Song { fresh: true, duration: 9.0, ..s.clone() }.keeping(&heard);
+        assert_eq!((late.title.as_str(), late.fresh, late.duration), ("聴いた", false, 9.0));
         s.title = "新しい名".into();
         lib.restore(&mut s).unwrap();
         let l = &lib.list()[0];

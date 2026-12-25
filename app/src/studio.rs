@@ -377,6 +377,13 @@ impl Studio {
 
     fn tick(&mut self, cx: &mut Context<Self>) {
         let mut dirty = self.player.playing();
+        // どこから再生しても、聴いた曲の印はここで外す
+        if dirty
+            && let Some(id) = self.deck.clone()
+            && self.song(&id).is_some_and(|s| s.fresh)
+        {
+            self.update_song(&id, |s| s.fresh = false, cx);
+        }
         while let Ok(m) = self.rx.try_recv() {
             dirty = true;
             self.receive(m, cx);
@@ -439,7 +446,7 @@ impl Studio {
                 }
                 if let Some(o) = self.songs.iter_mut().find(|o| o.id == id) {
                     // 裏で調べている間に変えた題名などは、今のものを残す
-                    *o = Song { title: o.title.clone(), favorite: o.favorite, note: o.note.clone(), ..*s };
+                    *o = s.keeping(o);
                     let _ = Library::new(&self.settings.library_dir).save(o);
                 }
                 cx.emit(Event::Changed(id));

@@ -935,7 +935,7 @@ impl Maker {
                         this.touched(cx);
                     }))),
             )
-            .when(new, |d| d.child(self.toggle("auto-lyrics", "歌詞もおまかせで書いてもらう", self.f.auto_lyrics, cx, |f, v| f.auto_lyrics = v)))
+            .when(new, |d| d.child(self.toggle("auto-lyrics", "歌詞もおまかせ", self.f.auto_lyrics, cx, |f, v| f.auto_lyrics = v)))
             .when(!auto, |d| {
                 d.child(self.area("lyrics")).child(div().flex().flex_wrap().gap(px(5.)).children(TAGS.iter().enumerate().map(|(i, t)| {
                     ui::chip(("lyric-tag", i), t, false).on_click(cx.listener(move |this, _, _, cx| this.append("lyrics", &format!("[{t}]\n"), "\n\n", cx)))
@@ -1109,9 +1109,9 @@ impl Maker {
                 d.child(self.toggle("think", "設計図を考える(LM を使う)", a.think, cx, |f, v| f.adv.think = v))
                     .child(self.toggle("think-each", "曲ごとに別の設計図にする", a.think_each, cx, |f, v| f.adv.think_each = v))
                     .child(self.pick("モデル", "lm"))
-                    .child(self.toggle("cot-metas", "BPM などを LM に決めてもらう", a.cot_metas, cx, |f, v| f.adv.cot_metas = v))
-                    .child(self.toggle("cot-caption", "説明を LM に膨らませてもらう", a.cot_caption, cx, |f, v| f.adv.cot_caption = v))
-                    .child(self.toggle("cot-language", "言語を LM に決めてもらう", a.cot_language, cx, |f, v| f.adv.cot_language = v))
+                    .child(self.toggle("cot-metas", "BPM などを LM に任せる", a.cot_metas, cx, |f, v| f.adv.cot_metas = v))
+                    .child(self.toggle("cot-caption", "説明を LM に膨らませる", a.cot_caption, cx, |f, v| f.adv.cot_caption = v))
+                    .child(self.toggle("cot-language", "言語を LM に任せる", a.cot_language, cx, |f, v| f.adv.cot_language = v))
                     .child(self.num("temp"))
                     .child(self.num("lm_cfg"))
                     .child(self.num("top_p"))

@@ -704,7 +704,7 @@ impl Render for TrainView {
         }
         debug_assert!(!self.subs.is_empty());
         div().size_full().bg(theme::panel()).child(div().size_full().overflow_y_scrollbar().child(
-            div().max_w(px(860.)).mx_auto().p(px(24.)).flex().flex_col().child(div().flex().items_center().gap(px(6.)).pb(px(14.)).child(ui::icon("info", theme::muted())).child(ui::label("学習でできること").text_size(px(12.5)).text_color(theme::muted()))).child(self.render_data(cx)).child(self.render_params(cx)).child(self.render_run(cx)),
+            div().max_w(px(860.)).mx_auto().p(px(24.)).flex().flex_col().child(self.render_data(cx)).child(self.render_params(cx)).child(self.render_run(cx)),
         ))
     }
 }

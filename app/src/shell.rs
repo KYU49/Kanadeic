@@ -149,6 +149,7 @@ impl Shell {
                 .hover(|s| s.text_color(theme::ink()))
                 .child(ui::icon(name, if on { theme::accent() } else { theme::muted() }))
                 .child(tr(label))
+                .when_some(crate::tips::of(label), |d, t| d.tooltip(ui::balloon(tr(t))))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.page = p;
                     cx.notify();

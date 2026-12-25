@@ -474,6 +474,7 @@ pub fn store(lib: &Library, job: &Job, index: usize, out: Output, took: f32) -> 
     }
     let song = Song {
         title,
+        fresh: true,
         origin: job.origin.clone(),
         parent: job.source.as_ref().and_then(|s| s.song.clone()),
         lines: out.lines,

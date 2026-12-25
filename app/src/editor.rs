@@ -104,7 +104,7 @@ const NUMS: &[(&str, NumSpec, f32)] = &[
     ("treble", spec("高音", (-12., 12.), 0.5).unit("dB"), 0.),
     ("tempo", spec("速さ", (0.5, 2.), 0.01).unit("倍"), 1.),
     ("pitch", spec("音の高さ", (-12., 12.), 1.).unit("半音"), 0.),
-    ("silence", spec("無音の長さ", (0.1, 20.), 0.1).unit("秒"), 1.),
+    ("silence", spec("長さ", (0.1, 20.), 0.1).unit("秒"), 1.),
 ];
 
 fn secs(n: usize) -> f32 {
@@ -588,9 +588,10 @@ impl Editor {
             studio.update(cx, |s, cx| {
                 match r {
                     Ok(song) => {
-                        let id = song.id.clone();
+                        let (id, lib) = (song.id.clone(), s.library());
                         if let Some(o) = s.songs.iter_mut().find(|o| o.id == id) {
-                            *o = Song { title: o.title.clone(), favorite: o.favorite, note: o.note.clone(), ..song };
+                            *o = song.keeping(o);
+                            let _ = lib.save(o);
                         }
                         s.say(tr("保存しました"));
                         cx.emit(Event::Changed(id));
@@ -681,7 +682,7 @@ impl Editor {
         let fits = !self.busy && self.open.as_ref().is_some_and(|o| o.song.id == id && o.hist.now.len() == base_len);
         if !fits {
             let title = self.studio.read(cx).song(id).map(|s| s.title.clone()).unwrap_or_default();
-            let song = Song { title: trf("{} (作り直し)", &[&title]).to_string(), origin: "一部を作り直す".into(), parent: Some(id.into()), request: out.request.clone(), lines: out.lines.clone(), sections: out.sections.clone(), ..Default::default() };
+            let song = Song { title: trf("{} (作り直し)", &[&title]).to_string(), fresh: true, origin: "一部を作り直す".into(), parent: Some(id.into()), request: out.request.clone(), lines: out.lines.clone(), sections: out.sections.clone(), ..Default::default() };
             let r = self.studio.read(cx).library().add(song, &out.pcm, None);
             return self.studio.update(cx, |s, _| match r {
                 Ok(x) => {

@@ -136,7 +136,7 @@ pub fn label(text: &str) -> Div {
 }
 
 /// 吹き出し。長い説明は折り返す。
-fn balloon(text: SharedString) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+pub fn balloon(text: SharedString) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
     move |w, cx| Tooltip::new(text.clone()).when(width(&text) > 56, |t| t.w(px(360.)).py(px(6.))).build(w, cx)
 }
 

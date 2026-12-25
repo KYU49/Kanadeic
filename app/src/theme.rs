@@ -43,6 +43,10 @@ pub fn accent() -> Hsla {
 pub fn picked() -> Hsla {
     two(0xd6e6ef, 0x21414f)
 }
+/// まだ聴いていない曲。
+pub fn fresh() -> Hsla {
+    two(0xfcf5e6, 0x2b2820)
+}
 /// 朱色。「作る」と再生位置だけに使う。
 pub fn hot() -> Hsla {
     two(0xcf4420, 0xee6a45)
