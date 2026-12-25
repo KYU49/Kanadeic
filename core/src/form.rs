@@ -51,7 +51,7 @@ impl Task {
             Task::Repaint => "選んだ範囲だけを、指定した歌詞で作り直します。",
             Task::Restyle => "選んだ範囲(選ばなければ全体)を、別の雰囲気に変えます。",
             Task::Complete => "歌だけの音に伴奏を、伴奏だけの音に歌などを付けます。",
-            Task::AddPart => "元の曲に合うパートを 1 つ作ります。",
+            Task::AddPart => "元の曲に合うパートを 1 つ作ります。範囲を選ぶと、その間だけに足します。",
             Task::Extract => "元の曲から、選んだパートの音だけを取り出します。分かれ方は毎回変わるので、曲数を増やして良いものを選べます。",
         }
     }
@@ -66,7 +66,7 @@ impl Task {
     }
 
     pub fn uses_range(self) -> bool {
-        matches!(self, Task::Repaint | Task::Restyle)
+        matches!(self, Task::Repaint | Task::Restyle | Task::AddPart)
     }
 
     pub fn uses_lyrics(self) -> bool {
@@ -169,6 +169,8 @@ pub struct Advanced {
     pub lm_top_k: f32,
     pub lm_seed: String,
     pub codes: String,
+    /// 設計図(音声コード)に従う度合い。下げるほど後半の仕上げを自由に作る
+    pub codes_strength: f32,
 
     pub normalize: bool,
     pub normalize_db: f32,
@@ -212,6 +214,7 @@ impl Default for Advanced {
             lm_top_k: 0.0,
             lm_seed: String::new(),
             codes: String::new(),
+            codes_strength: 1.0,
             normalize: true,
             normalize_db: -1.0,
             fade_in: 0.0,
@@ -250,7 +253,11 @@ pub struct Form {
     /// 結果を今開いている曲に反映する(false なら新しい曲)
     pub apply: bool,
     pub cover_strength: f32,
+    /// カバーで、元の音そのものをどれだけ残すか
+    pub cover_keep: f32,
     pub remix_change: f32,
+    /// リミックスで、元の流れにどれだけ従うか
+    pub remix_follow: f32,
     pub repaint_mode: String,
     pub repaint_strength: f32,
     pub extend_before: bool,
@@ -260,6 +267,13 @@ pub struct Form {
     pub restyle_change: f32,
     /// 流れを保つ方式(sft / base モデルを使う)
     pub restyle_flow: bool,
+    /// 変え始める所(0 = 最初から)
+    pub restyle_from: f32,
+    /// 何回分を平均してならすか
+    pub restyle_avg: f32,
+    /// 元の曲の説明と歌詞。空なら曲に付いているものを使う
+    pub source_caption: String,
+    pub source_lyrics: String,
     pub tracks: Vec<String>,
 
     pub adapter: String,
@@ -290,7 +304,9 @@ impl Default for Form {
             range: None,
             apply: true,
             cover_strength: 0.8,
+            cover_keep: 0.0,
             remix_change: 0.8,
+            remix_follow: 1.0,
             repaint_mode: "balanced".into(),
             repaint_strength: 0.5,
             extend_before: false,
@@ -298,6 +314,10 @@ impl Default for Form {
             extend_overlap: 2.0,
             restyle_change: 0.7,
             restyle_flow: false,
+            restyle_from: 0.0,
+            restyle_avg: 1.0,
+            source_caption: String::new(),
+            source_lyrics: String::new(),
             tracks: vec!["vocals".into()],
             adapter: String::new(),
             adapter_scale: 1.0,
@@ -324,6 +344,8 @@ pub struct Splice {
     pub end: f32,
     /// 元の範囲と音量をそろえるか
     pub level: bool,
+    /// 置き換えずに重ねるか
+    pub add: bool,
 }
 
 pub struct Plan {
@@ -341,6 +363,11 @@ pub struct Models {
 }
 
 impl Models {
+    /// 音から説明や歌詞を読み取る依頼の下地。
+    pub fn reader(&self) -> Result<Request> {
+        Ok(Request { synth_model: self.pick(Role::Turbo)?, lm_model: self.pick(Role::Lm)?, vae: self.pick(Role::Vae)?, ..Default::default() })
+    }
+
     /// 設定での指定 → 推奨 → 似た種類で一番大きいもの、の順で探す。
     pub fn pick(&self, role: Role) -> Result<String> {
         let s = &self.settings;
@@ -631,7 +658,7 @@ impl Form {
         let mut vocals_only = None;
         let mut refs = refs;
         let a = &self.adv;
-        let mut finish = Finish { normalize: a.normalize.then_some(a.normalize_db), fade_in: a.fade_in, fade_out: a.fade_out };
+        let mut finish = Finish { normalize: a.normalize.then_some(a.normalize_db), fade_in: a.fade_in, fade_out: a.fade_out, only: None };
 
         match self.task {
             Task::New => {
@@ -641,6 +668,11 @@ impl Form {
                     r.lyrics = String::new();
                 }
                 r.duration = self.seconds();
+                r.audio_cover_strength = a.codes_strength;
+                if self.auto_length && !r.audio_codes.is_empty() {
+                    // 設計図が決まっているなら、長さもそれに合わせる(1 秒に 5 個)
+                    r.duration = r.audio_codes.split(',').filter(|c| !c.trim().is_empty()).count() as f32 / 5.0;
+                }
                 if r.lyrics.is_empty() && !a.think {
                     bail!("歌詞をおまかせにするには「設計図を考える(LM)」をオンにしてください");
                 }
@@ -667,8 +699,10 @@ impl Form {
                 if self.task == Task::Cover {
                     r.task_type = "cover".into();
                     r.audio_cover_strength = self.cover_strength;
+                    r.cover_noise_strength = self.cover_keep;
                 } else {
                     r.task_type = "cover-nofsq".into();
+                    r.audio_cover_strength = self.remix_follow;
                     r.cover_noise_strength = 1.0 - self.remix_change;
                     if refs.is_empty() {
                         refs.push(s.input.pcm.clone());
@@ -721,11 +755,11 @@ impl Form {
                 (r.repainting_start, r.repainting_end) = (start, end);
                 r.set_repaint_mode(&self.repaint_mode, self.repaint_strength);
                 self.inherit(&mut r, s);
-                finish = Finish { normalize: None, fade_in: 0.0, fade_out: 0.0 };
+                finish = Finish { normalize: None, fade_in: 0.0, fade_out: 0.0, only: None };
                 if self.apply {
                     // 境目のなじませ分だけ広めに差し替える
                     let (a, b) = ((start - 0.5).max(0.0), (end + 0.5).min(total));
-                    splice = Some(Splice { from: a, start: a, end: b, level: false });
+                    splice = Some(Splice { from: a, start: a, end: b, level: false, add: false });
                 }
             }
             Task::Restyle => {
@@ -738,7 +772,7 @@ impl Form {
                 let part = (start, end) != whole;
                 if part {
                     input = Some(Input { pcm: s.input.pcm.slice(a, b), latent: None, song: s.input.song.clone() });
-                    splice = Some(Splice { from: start - a, start, end, level: true });
+                    splice = Some(Splice { from: start - a, start, end, level: true, add: false });
                     align = false;
                 }
                 let old = if s.lines.is_empty() {
@@ -761,15 +795,18 @@ impl Form {
                 }
                 if self.restyle_flow {
                     r.task_type = "flow-edit".into();
-                    r.source_caption = s.request.caption.clone();
-                    r.source_lyrics = if old.is_empty() { INSTRUMENTAL.into() } else { old };
+                    let or = |t: &str, d: String| if t.trim().is_empty() { d } else { t.trim().to_string() };
+                    r.source_caption = or(&self.source_caption, s.request.caption.clone());
+                    r.source_lyrics = or(&self.source_lyrics, if old.is_empty() { INSTRUMENTAL.into() } else { old });
                     r.edit_n_max = self.restyle_change.clamp(0.05, 1.0);
+                    r.edit_n_min = self.restyle_from.clamp(0.0, r.edit_n_max - 0.05);
+                    r.edit_n_avg = self.restyle_avg.clamp(1.0, 8.0) as i32;
                 } else {
                     r.task_type = "cover-nofsq".into();
                     r.cover_noise_strength = 1.0 - self.restyle_change;
                 }
                 if part {
-                    finish = Finish { normalize: None, fade_in: 0.0, fade_out: 0.0 };
+                    finish = Finish { normalize: None, fade_in: 0.0, fade_out: 0.0, only: None };
                 }
             }
             Task::Complete | Task::AddPart | Task::Extract => {
@@ -807,6 +844,20 @@ impl Form {
                     let keep = self.task == Task::Complete || sings;
                     timed = Some((if keep { s.lines.clone() } else { vec![] }, s.sections.clone()));
                     align = false;
+                }
+                if self.task == Task::AddPart {
+                    let (start, end) = if self.range.is_some() { self.range_in(total)? } else { (0.0, total) };
+                    if (start, end) != (0.0, total) {
+                        (r.repainting_start, r.repainting_end) = (start, end);
+                        // 範囲の外は元の曲の音のまま返ってくるので、パートだけにする
+                        finish.only = Some((start, end));
+                        align = false;
+                    }
+                    if self.apply {
+                        finish = Finish { normalize: None, fade_in: 0.0, fade_out: 0.0, only: finish.only };
+                        align = false;
+                        splice = Some(Splice { from: start, start, end, level: false, add: true });
+                    }
                 }
             }
         }
@@ -894,7 +945,7 @@ impl Form {
         self.vocals_only = false;
         self.adapter = r.adapter.clone();
         self.adapter_scale = r.adapter_scale;
-        self.cover_strength = r.audio_cover_strength;
+        self.restore_task(r);
         self.adv = Advanced {
             model: r.synth_model.clone(),
             lm: r.lm_model.clone(),
@@ -920,8 +971,26 @@ impl Form {
             lm_top_k: r.lm_top_k as f32,
             // 設計図まで同じにすれば、同じ曲がもう一度できる
             codes: r.audio_codes.clone(),
+            codes_strength: if r.task_type == "text2music" { r.audio_cover_strength } else { 1.0 },
             ..self.adv.clone()
         };
+    }
+
+    /// 元の曲を使う作業の強さを戻す。
+    fn restore_task(&mut self, r: &Request) {
+        match r.task_type.as_str() {
+            "cover" => (self.cover_strength, self.cover_keep) = (r.audio_cover_strength, r.cover_noise_strength),
+            "cover-nofsq" => {
+                self.remix_follow = r.audio_cover_strength;
+                self.remix_change = 1.0 - r.cover_noise_strength;
+                self.restyle_change = self.remix_change;
+            }
+            "flow-edit" => {
+                (self.restyle_from, self.restyle_change, self.restyle_avg) = (r.edit_n_min, r.edit_n_max, r.edit_n_avg as f32);
+                (self.source_caption, self.source_lyrics) = (r.source_caption.clone(), r.source_lyrics.clone());
+            }
+            _ => {}
+        }
     }
 }
 
@@ -930,6 +999,12 @@ impl Splice {
     pub fn apply(&self, doc: &Doc, out: &Pcm) -> Doc {
         let r = samples(self.start)..samples(self.end).min(doc.len());
         let mut new = out.slice(self.from, self.from + (self.end - self.start));
+        if self.add {
+            // 重ねて音が割れるなら、曲全体を少し下げる
+            let d = doc.mix(r.start, &new, 0.0);
+            let peak = d.read(r).iter().fold(0f32, |m, f| m.max(f[0].abs()).max(f[1].abs()));
+            return if peak > 0.99 { d.gain(&(0..d.len()), 20.0 * (0.99 / peak).log10()) } else { d };
+        }
         if self.level {
             let rms = |v: &[[f32; 2]]| (v.iter().map(|f| f[0] * f[0] + f[1] * f[1]).sum::<f32>() / v.len().max(1) as f32).sqrt();
             let (old, now) = (rms(&doc.read(r.clone())), rms(&new));
@@ -1077,7 +1152,7 @@ mod tests {
         let p = f.plan(&m, Some(&src), vec![], &s).unwrap();
         assert_eq!(p.job.request.lyrics, "[Verse]\na\nB1\nB2\n\n[Chorus]\nc");
         assert_eq!((p.job.request.caption.as_str(), p.job.request.bpm, p.job.finish.normalize), ("pop", 120, None));
-        assert_eq!(p.splice, Some(Splice { from: 17.5, start: 17.5, end: 30.5, level: false }));
+        assert_eq!(p.splice, Some(Splice { from: 17.5, start: 17.5, end: 30.5, level: false, add: false }));
         assert_eq!(lyrics_in(&src.lines, (18.0, 30.0)), "b");
         assert!(Form { range: None, ..f.clone() }.plan(&m, Some(&src), vec![], &s).is_err());
         assert!(f.plan(&m, None, vec![], &s).is_err());
@@ -1112,6 +1187,15 @@ mod tests {
         let r = f.plan(&m, Some(&src), vec![], &s).unwrap().job.request;
         assert_eq!((r.track.as_str(), r.task_type.as_str(), r.guidance_scale), ("drums | bass", "complete", 7.0));
         assert!(r.synth_model.contains("base"));
+        // パートは範囲だけに足せる。反映するなら重ね、しないならパートだけの音にする
+        let f = Form { task: Task::AddPart, tracks: vec!["drums".into()], range: Some((10.0, 20.0)), ..Default::default() };
+        let p = f.plan(&m, Some(&src), vec![], &s).unwrap();
+        assert_eq!((p.job.request.repainting_start, p.job.request.repainting_end, p.job.finish.only), (10.0, 20.0, Some((10.0, 20.0))));
+        let doc = Doc::new(&src.input.pcm, vec![], vec![]);
+        let d = p.splice.unwrap().apply(&doc, &vec![[0.3; 2]; 48000 * 60].into()).render();
+        assert!((d[48000 * 15][0] - 0.5).abs() < 1e-3 && (d[48000 * 25][0] - 0.2).abs() < 1e-3);
+        let p = Form { apply: false, range: None, ..f }.plan(&m, Some(&src), vec![], &s).unwrap();
+        assert!(p.splice.is_none() && p.job.finish.only.is_none() && p.job.request.repainting_end <= p.job.request.repainting_start);
         // 元の曲と同じ種は使わない
         let same = SourceSong { request: Request { seed: 7, ..src.request.clone() }, ..song() };
         let j = Form { task: Task::Extract, seeds: "7".into(), ..Default::default() }.plan(&m, Some(&same), vec![], &s).unwrap().job;
@@ -1135,6 +1219,28 @@ mod tests {
         g.restore(&Request { seed: 7, ..a.request.clone() });
         let b = g.plan(&m, None, vec![], &s).unwrap().job;
         assert_eq!((a.request, a.seeds), (b.request, b.seeds));
+    }
+
+    #[test]
+    fn 元の曲を使う作業の強さも欄に戻せる() {
+        let (m, s, src) = (models(), Settings::default(), song());
+        let base = Form { caption: "jazz".into(), lyrics: "la".into(), seeds: "7".into(), count: 1.0, apply: false, ..Default::default() };
+        for f in [
+            Form { task: Task::Cover, cover_strength: 0.6, cover_keep: 0.2, ..base.clone() },
+            Form { task: Task::Remix, remix_change: 0.75, remix_follow: 0.5, ..base.clone() },
+            Form { task: Task::Restyle, restyle_flow: true, restyle_from: 0.25, restyle_change: 0.75, restyle_avg: 3.0, source_caption: "rock".into(), source_lyrics: "old".into(), ..base.clone() },
+        ] {
+            let a = f.plan(&m, Some(&src), vec![], &s).unwrap().job.request;
+            let mut g = Form { task: f.task, restyle_flow: f.restyle_flow, apply: false, ..Default::default() };
+            g.restore(&Request { seed: 7, ..a.clone() });
+            assert_eq!(a, g.plan(&m, Some(&src), vec![], &s).unwrap().job.request);
+        }
+        let r = Form { task: Task::Restyle, restyle_flow: true, ..base.clone() }.plan(&m, Some(&src), vec![], &s).unwrap().job.request;
+        assert_eq!((r.source_caption.as_str(), r.edit_n_min, r.edit_n_avg), ("pop", 0.0, 1));
+        // 設計図を渡したら、長さと効きもそれに従う
+        let adv = Advanced { codes: "1,2,3,4,5,6,7,8,9,10".into(), codes_strength: 0.5, ..Default::default() };
+        let r = Form { adv, ..base }.plan(&m, None, vec![], &s).unwrap().job.request;
+        assert_eq!((r.duration, r.audio_cover_strength), (2.0, 0.5));
     }
 
     #[test]

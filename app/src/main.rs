@@ -1,12 +1,14 @@
 //! Kanadeic デスクトップ版。
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod api;
 mod assets;
 mod editor;
 mod ime;
 mod lang;
 mod list;
 mod maker;
+mod mcp;
 mod settings_view;
 mod shell;
 mod studio;
@@ -21,6 +23,13 @@ use kanadeic_core::settings::Settings;
 use shell::Shell;
 
 fn main() {
+    // AI のアプリから呼ばれたときは画面を出さず、開いている Kanadeic へ取り次ぐ
+    if std::env::args().any(|a| a == "--mcp") {
+        if let Err(e) = mcp::stdio() {
+            eprintln!("{e:#}");
+        }
+        return;
+    }
     let settings = Settings::load();
     lang::set(&settings.language);
     gpui_platform::application().with_assets(assets::Assets).run(move |cx: &mut App| {

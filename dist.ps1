@@ -15,6 +15,7 @@ New-Item -ItemType Directory -Force "$out/engine" | Out-Null
 Copy-Item "target/release/kanadeic.exe" "$out/Kanadeic.exe" -Force
 Copy-Item "engine/bin/*" "$out/engine" -Recurse -Force
 Copy-Item "LICENSE", "README.md" $out -Force
+Copy-Item "docs" $out -Recurse -Force
 Copy-Item "app/assets/fonts/OFL.txt" "$out/OFL-ZenKakuGothicNew.txt" -Force
 if ($Cuda) {
     if (-not $env:CUDA_PATH) { throw "CUDA_PATH がありません" }

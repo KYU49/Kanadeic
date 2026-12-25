@@ -18,7 +18,7 @@ pub struct Settings {
     pub keep_loaded: bool,
     pub vae_chunk: u32,
     pub volume: f32,
-    /// 画面の言語 ja / en / zh
+    /// 画面の言語 ja / en / zh / ko
     pub language: String,
     pub dark: bool,
     /// 曲が終わったら次の曲へ進む
@@ -46,6 +46,9 @@ pub struct Settings {
     pub form: serde_json::Value,
     pub train: serde_json::Value,
     pub trainer_dir: PathBuf,
+    /// 外のプログラムや AI からの依頼を受け付けるか(この PC の中だけ)
+    pub api: bool,
+    pub api_port: u16,
 }
 
 impl Default for Settings {
@@ -80,6 +83,8 @@ impl Default for Settings {
             form: serde_json::Value::Null,
             train: serde_json::Value::Null,
             trainer_dir: config_dir().join("ACE-Step-1.5"),
+            api: false,
+            api_port: 17860,
         }
     }
 }

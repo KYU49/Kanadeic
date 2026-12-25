@@ -344,3 +344,22 @@ fn 前奏の比較() {
         }
     }
 }
+
+#[test]
+#[ignore]
+fn 音声コードに変えて読み取りと作曲ができる() {
+    let b = Bench::new();
+    let cancel = AtomicBool::new(false);
+    let src = made(&b);
+    let models = b.req(&b.turbo);
+    let codes = b.engine.encode(&models, Source::Pcm(&src.pcm), &cancel).unwrap();
+    let n = codes.split(',').count();
+    // 1 秒につき 5 個
+    assert!((n as f32 / 5.0 - src.pcm.seconds()).abs() < 1.5, "{n} 個 / {} 秒", src.pcm.seconds());
+    let read = b.engine.understand(&Request { audio_codes: codes.clone(), ..models.clone() }, Source::None, &cancel).unwrap();
+    println!("説明: {}\n歌詞: {}", read.caption, read.lyrics);
+    assert!(!read.caption.is_empty());
+    let r = Request { audio_codes: codes, caption: "orchestral version, strings".into(), ..models };
+    let v = b.go("codes", Job { request: r, seeds: vec![5], ..Default::default() });
+    assert!(v[0].pcm.seconds() > 30.0);
+}

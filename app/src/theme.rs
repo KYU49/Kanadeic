@@ -121,6 +121,11 @@ pub fn apply(dark: bool, language: &str, cx: &mut App) {
     t.scrollbar_thumb = muted().opacity(0.45);
     t.scrollbar_thumb_hover = muted().opacity(0.7);
     t.radius = px(5.);
-    t.font_family = if language == "zh" && cfg!(windows) { "Microsoft YaHei UI".into() } else { "Zen Kaku Gothic New".into() };
+    // 同梱の書体に無い漢字とハングルは、Windows の書体で出す
+    t.font_family = match language {
+        "zh" if cfg!(windows) => "Microsoft YaHei UI".into(),
+        "ko" if cfg!(windows) => "Malgun Gothic".into(),
+        _ => "Zen Kaku Gothic New".into(),
+    };
     cx.refresh_windows();
 }

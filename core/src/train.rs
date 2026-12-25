@@ -169,6 +169,10 @@ pub struct Params {
     pub lokr_tucker: bool,
     pub lokr_scalar: bool,
     pub lokr_dora: bool,
+    /// 教材を LoKr 用に変換する(曲の音そのものも手がかりに入れる)
+    pub lokr_source: bool,
+    /// LoRA に添えて記録するシフト。0 = モデルに合わせる
+    pub shift: f32,
 }
 
 impl Default for Params {
@@ -200,6 +204,8 @@ impl Default for Params {
             lokr_tucker: false,
             lokr_scalar: false,
             lokr_dora: false,
+            lokr_source: false,
+            shift: 0.0,
         }
     }
 }
@@ -436,13 +442,15 @@ impl Trainer {
             t.set(|s| s.epochs = p.epochs);
             t.fetch(&root, &p.variant)?;
             let dir = work.join(&name);
-            let (json, tensors, out) = (dir.join("dataset.json"), dir.join(format!("tensors-{}", p.variant)), dir.join("output"));
+            // 変換のしかたが違う教材は混ぜられないので、置き場所を分ける
+            let special = p.lokr && p.lokr_source;
+            let (json, tensors, out) = (dir.join("dataset.json"), dir.join(format!("tensors-{}{}", p.variant, if special { "-lokr" } else { "" })), dir.join("output"));
             let mut data = data;
             unique_names(&mut data, &dir.join("audio"))?;
             data.save(&json)?;
             let common = |c: &mut std::process::Command| {
                 // 公式の学習は、実行した場所より外のファイルを受け付けない決まりなので、この学習のフォルダで動かす
-                c.arg(root.join("train.py")).args(["--plain", "--yes", "fixed", "--checkpoint-dir"]).arg(root.join("checkpoints"));
+                c.args(["--plain", "--yes", "fixed", "--checkpoint-dir"]).arg(root.join("checkpoints"));
                 c.args(["--model-variant", &p.variant]).current_dir(&dir);
             };
             let ready = std::fs::read_dir(&tensors).into_iter().flatten().flatten().any(|e| is_tensor(&e.path()));
@@ -454,6 +462,13 @@ impl Trainer {
                     }
                 }
                 let mut c = crate::quiet_command(python(&root));
+                if special {
+                    let script = dir.join("lokr_preprocess.py");
+                    std::fs::write(&script, include_str!("lokr_preprocess.py"))?;
+                    c.arg(script).arg(&root);
+                } else {
+                    c.arg(root.join("train.py"));
+                }
                 common(&mut c);
                 c.arg("--preprocess").arg("--dataset-json").arg(&json).arg("--tensor-output").arg(&tensors);
                 // 変換だけのときも、この 2 つは必須になっている
@@ -463,12 +478,15 @@ impl Trainer {
             }
             let turbo = p.variant.ends_with("turbo");
             let mut c = crate::quiet_command(python(&root));
+            c.arg(root.join("train.py"));
             common(&mut c);
             c.arg("--dataset-dir").arg(&tensors).arg("--output-dir").arg(&out);
             let mut a = |k: &str, v: String| {
                 c.arg(k).arg(v);
             };
-            a("--lr", p.lr.to_string());
+            // prodigy は学習率を自分で決めるので、公式の指示どおり 1.0 を渡す
+            let auto = p.optimizer == "prodigy";
+            a("--lr", if auto { 1.0 } else { p.lr }.to_string());
             a("--epochs", p.epochs.to_string());
             a("--batch-size", p.batch.to_string());
             a("--gradient-accumulation", p.accumulation.to_string());
@@ -480,7 +498,7 @@ impl Trainer {
             a("--cfg-ratio", p.cfg_ratio.to_string());
             a("--optimizer-type", p.optimizer.clone());
             a("--scheduler-type", p.scheduler.clone());
-            a("--shift", if turbo { "3.0" } else { "1.0" }.into());
+            a("--shift", if p.shift > 0.0 { p.shift } else if turbo { 3.0 } else { 1.0 }.to_string());
             a("--num-inference-steps", if turbo { "8" } else { "50" }.into());
             a("--log-every", "1".into());
             // Windows では読み込みを別プロセスにすると固まりやすい
@@ -553,6 +571,13 @@ pub fn checkpoints(work: &Path, name: &str) -> Vec<PathBuf> {
     let mut v: Vec<PathBuf> = std::fs::read_dir(root).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| weights(p).is_some()).collect();
     v.sort_by_key(|p| p.metadata().and_then(|m| m.modified()).ok());
     v
+}
+
+/// 途中保存のフォルダ名(epoch_10_loss_0.1234)から、回数と誤差を読む。
+pub fn checkpoint_info(p: &Path) -> Option<(u32, f32)> {
+    let n = p.file_name()?.to_str()?.strip_prefix("epoch_")?;
+    let (e, l) = n.split_once("_loss_")?;
+    Some((e.parse().ok()?, l.parse().ok()?))
 }
 
 /// 学習結果を、生成で選べる場所へ写す。同名があれば番号をつける。
@@ -672,6 +697,8 @@ mod tests {
         read_line(&mut s, "Epoch 3/100, Step 12, Loss: 0.4321");
         read_line(&mut s, "[INFO] Epoch なし");
         assert_eq!((s.epoch, s.losses), (3, vec![(12, 0.4321)]));
+        assert_eq!(checkpoint_info(Path::new("a/epoch_10_loss_0.5000")), Some((10, 0.5)));
+        assert_eq!(checkpoint_info(Path::new("a/final")), None);
     }
 
     #[test]

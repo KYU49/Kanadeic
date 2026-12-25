@@ -5,7 +5,10 @@ use crate::studio::{Event, Studio};
 use crate::ui::{self, Changed, Kind, Pick};
 use crate::theme;
 use gpui::{prelude::*, *};
-use gpui_component::scroll::ScrollableElement;
+use gpui_component::{
+    input::{InputEvent, InputState},
+    scroll::ScrollableElement,
+};
 use kanadeic_core::gpu::{Role, TEXTS, TIERS, text_file};
 use kanadeic_core::models::{self, Kind as ModelKind};
 use kanadeic_core::settings::Settings;
@@ -16,6 +19,7 @@ use std::path::PathBuf;
 pub struct SettingsView {
     studio: Entity<Studio>,
     picks: HashMap<&'static str, Entity<Pick>>,
+    port: Entity<InputState>,
     resync: bool,
     all_models: bool,
     show_log: bool,
@@ -67,7 +71,7 @@ impl SettingsView {
                     .collect(),
                 "device" => vec![auto(&tr("自動")), ("CUDA0".into(), "CUDA0".into()), ("CUDA1".into(), "CUDA1".into()), ("Vulkan0".into(), "Vulkan0".into()), ("CPU".into(), tr("CPU(とても遅い)").to_string())],
                 "language" => lang::LANGS.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect(),
-                "vae_chunk" => ["256", "512", "1024", "2048"].map(|v| (v.to_string(), v.to_string())).to_vec(),
+                "vae_chunk" => [("0", &*tr("自動")), ("256", "256"), ("512", "512"), ("1024", "1024"), ("2048", "2048")].map(|(a, b)| (a.to_string(), b.to_string())).to_vec(),
                 "score_scale" => [("0.1", "辛口"), ("0.5", "ふつう"), ("1", "甘め")].map(|(a, b)| (a.to_string(), tr(b).to_string())).to_vec(),
                 _ => vec![],
             };
@@ -80,13 +84,32 @@ impl SettingsView {
             subs.push(cx.subscribe(&p, move |this: &mut Self, _, e: &Changed<String>, cx| this.changed(key, &e.0, cx)));
             picks.insert(key, p);
         }
-        Self { studio, picks, resync: true, all_models: false, show_log: false, found: None, subs }
+        let port = studio.read(cx).settings.api_port.to_string();
+        let port = cx.new(|cx| InputState::new(window, cx).default_value(port));
+        subs.push(cx.subscribe(&port, |this: &mut Self, i, e: &InputEvent, cx| {
+            if matches!(e, InputEvent::Blur | InputEvent::PressEnter { .. }) {
+                let v = i.read(cx).value().trim().parse::<u16>().ok().filter(|p| *p >= 1024);
+                this.studio.update(cx, |s, cx| {
+                    match v {
+                        Some(p) if p != s.settings.api_port => {
+                            s.settings.api_port = p;
+                            s.save_settings();
+                            s.open_api();
+                        }
+                        Some(_) => {}
+                        None => s.say_error(tr("ポートは 1024〜65535 の数で書いてください")),
+                    }
+                    cx.notify();
+                });
+            }
+        }));
+        Self { studio, picks, port, resync: true, all_models: false, show_log: false, found: None, subs }
     }
 
     fn changed(&mut self, key: &str, v: &str, cx: &mut Context<Self>) {
         self.studio.update(cx, |s, cx| {
             match key {
-                "vae_chunk" => s.settings.vae_chunk = v.parse().unwrap_or(1024),
+                "vae_chunk" => s.settings.vae_chunk = v.parse().unwrap_or(0),
                 "score_scale" => s.settings.score_scale = v.parse().unwrap_or(0.5),
                 k => *text(&mut s.settings, k) = v.to_string(),
             }
@@ -407,6 +430,44 @@ impl SettingsView {
             )
     }
 
+    /// 外のプログラムや AI から頼むための窓口。
+    fn render_api(&self, cx: &Context<Self>) -> Div {
+        let s = self.studio.read(cx);
+        let (on, port, open) = (s.settings.api, s.settings.api_port, s.api.is_some());
+        let copy = |id: &'static str, label: &str, text: String| {
+            ui::button(id, label, Kind::Outline).on_click(cx.listener(move |this, _, _, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                this.studio.update(cx, |s, _| s.say(tr("写しました。貼り付けて使ってください")));
+            }))
+        };
+        let exe = std::env::current_exe().unwrap_or_default().display().to_string();
+        let config = serde_json::json!({ "mcpServers": { "kanadeic": { "command": exe, "args": ["--mcp"] } } });
+        section("外部連携(API・MCP)")
+            .child(ui::hint(tr("ほかのソフトや、Claude などの AI から、曲作りを頼めるようにします。Kanadeic を開いている間、このパソコンの中からだけ使えます。")))
+            .child(ui::toggle("api", "依頼を受け付ける", on, cx.listener(|this, v: &bool, _, cx| {
+                this.studio.update(cx, |s, cx| {
+                    s.settings.api = *v;
+                    s.save_settings();
+                    s.open_api();
+                    cx.notify();
+                })
+            })))
+            .when(on, |d| {
+                d.child(row("ポート").child(div().w(px(100.)).child(ui::input(&self.port))))
+                    .child(row("API の場所").child(ui::hint(if open { format!("http://127.0.0.1:{port}/api").into() } else { tr("開けていません。ほかの番号を試してください") })))
+                    .child(row("MCP の場所").child(ui::hint(format!("http://127.0.0.1:{port}/mcp"))))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap_2()
+                            .child(copy("copy-claude", "Claude Code に登録する命令を写す", format!("claude mcp add --transport http kanadeic http://127.0.0.1:{port}/mcp")))
+                            .child(copy("copy-mcp", "MCP の設定(JSON)を写す", serde_json::to_string_pretty(&config).unwrap_or_default())),
+                    )
+                    .child(ui::hint(tr("JSON のほうは、Claude Desktop など、プログラムを起動してつなぐソフト用です。")))
+            })
+    }
+
     fn render_look(&self, cx: &Context<Self>) -> Div {
         let dark = self.studio.read(cx).settings.dark;
         section("画面").child(row("言語").child(div().w(px(200.)).child(self.picks["language"].clone()))).child(ui::toggle(
@@ -469,6 +530,7 @@ impl Render for SettingsView {
                     .child(self.render_models(cx))
                     .child(self.render_after(cx))
                     .child(self.render_adapters(cx))
+                    .child(self.render_api(cx))
                     .child(self.render_engine(cx))
                     .child(self.render_look(cx)),
             ),

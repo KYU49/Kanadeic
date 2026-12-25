@@ -359,7 +359,10 @@ impl SongList {
                 v.push(ui::menu_item("m-ref", "music", "参考にする音に加える").on_click(cx.listener(move |this, _, _, cx| this.act(ListEvent::Reference(a.clone()), cx))).into_any_element());
                 v.push(ui::menu_item("m-restore", "sliders-horizontal", "作り方を左の欄に戻す").on_click(cx.listener(move |this, _, _, cx| this.act(ListEvent::Restore(b.clone()), cx))).into_any_element());
                 v.push(ui::menu_item("m-inspect", "gauge", "歌詞の位置と点数を調べる").on_click(cx.listener(move |this, _, _, cx| this.inspect(&c, cx))).into_any_element());
-                v.push(ui::menu_item("m-listen", "sparkles", "音から説明や歌詞を下書きする").on_click(cx.listener(move |this, _, _, cx| this.transcribe(&d, cx))).into_any_element());
+                // 作った曲の正しい歌詞を、聴き取りで上書きしないようにする
+                if self.studio.read(cx).song(&d).is_some_and(|s| s.origin == "取り込み" || s.request.lyrics.is_empty()) {
+                    v.push(ui::menu_item("m-listen", "sparkles", "音から説明や歌詞を下書きする").on_click(cx.listener(move |this, _, _, cx| this.transcribe(&d, cx))).into_any_element());
+                }
                 v.push(
                     ui::menu_item("m-export", "download", "書き出す…")
                         .on_click(cx.listener(move |this, _, _, cx| {

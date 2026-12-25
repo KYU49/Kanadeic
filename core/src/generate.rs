@@ -18,11 +18,13 @@ pub struct Finish {
     pub normalize: Option<f32>,
     pub fade_in: f32,
     pub fade_out: f32,
+    /// この範囲(秒)の外を無音にする
+    pub only: Option<(f32, f32)>,
 }
 
 impl Default for Finish {
     fn default() -> Self {
-        Self { normalize: Some(-1.0), fade_in: 0.0, fade_out: 0.0 }
+        Self { normalize: Some(-1.0), fade_in: 0.0, fade_out: 0.0, only: None }
     }
 }
 
@@ -299,6 +301,10 @@ fn finish(engine: &Engine, job: &Job, r: &Request, m: Rendered, cancel: &AtomicB
         (pcm, latent) = (v.pcm, v.latent);
     }
     pcm = polish(&pcm, &job.finish);
+    if job.finish.only.is_some() {
+        // 潜在表現には範囲の外の音も入っているので、残さない
+        latent.clear();
+    }
     let mut out = Output { pcm, latent, request: r.clone(), lines: vec![], sections: vec![], score: None };
     if let Some((l, s)) = &job.timed {
         (out.lines, out.sections) = (l.clone(), s.clone());
@@ -316,8 +322,21 @@ fn finish(engine: &Engine, job: &Job, r: &Request, m: Rendered, cancel: &AtomicB
     Ok(out)
 }
 
+/// 範囲の外を無音にし、端は短くなめらかにする。
+fn keep_only(pcm: &Pcm, (a, b): (f32, f32)) -> Pcm {
+    let edge = 0.02 * 48000.0;
+    let (a, b) = (a * 48000.0, b * 48000.0);
+    pcm.map(|k, v| {
+        let k = k as f32;
+        let g = ((k - a).min(b - k) / edge).clamp(0.0, 1.0);
+        [v[0] * g, v[1] * g]
+    })
+}
+
 /// 音量そろえとフェード。
 pub fn polish(pcm: &Pcm, f: &Finish) -> Pcm {
+    let cut = f.only.map(|r| keep_only(pcm, r));
+    let pcm = cut.as_ref().unwrap_or(pcm);
     let peak = pcm.peak();
     let g = match f.normalize {
         Some(db) if peak > 1e-6 => db_to_gain(db) / peak,
@@ -484,9 +503,16 @@ mod tests {
     #[test]
     fn 仕上げは音量をそろえて端を絞る() {
         let p: Pcm = vec![[0.5, -0.25]; 48000].into();
-        let q = polish(&p, &Finish { normalize: Some(0.0), fade_in: 0.1, fade_out: 0.1 });
+        let q = polish(&p, &Finish { normalize: Some(0.0), fade_in: 0.1, fade_out: 0.1, only: None });
         assert_eq!((q[0][0], q[24000][0], q[47999][0]), (0.0, 1.0, 0.0));
         assert!((q[2400][0] - 0.5).abs() < 0.01);
+    }
+
+    #[test]
+    fn 範囲の外は無音にする() {
+        let p: Pcm = vec![[0.5, 0.5]; 48000].into();
+        let q = polish(&p, &Finish { normalize: None, only: Some((0.25, 0.5)), ..Default::default() });
+        assert_eq!((q[0][0], q[18000][0], q[40000][0]), (0.0, 0.5, 0.0));
     }
 
     #[test]

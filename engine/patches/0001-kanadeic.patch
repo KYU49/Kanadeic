@@ -1356,7 +1356,7 @@ index 4f23161..df78727 100644
 +                    int                src_T_latent,
 +                    std::string *      out);
 diff --git a/src/pipeline-understand.cpp b/src/pipeline-understand.cpp
-index 8fc127f..33d3c1f 100644
+index 8fc127f..882b4ad 100644
 --- a/src/pipeline-understand.cpp
 +++ b/src/pipeline-understand.cpp
 @@ -18,6 +18,7 @@
@@ -1367,7 +1367,65 @@ index 8fc127f..33d3c1f 100644
  #include <cmath>
  #include <cstdint>
  #include <cstdio>
-@@ -283,6 +284,18 @@ int ace_understand_generate(AceUnderstand *      ctx,
+@@ -57,10 +58,7 @@ AceUnderstand * ace_understand_load(ModelStore * store, const AceUnderstandParam
+         fprintf(stderr, "[Understand-Load] ERROR: store and params are required\n");
+         return NULL;
+     }
+-    if (!params->model_path && !params->dump_dir) {
+-        fprintf(stderr, "[Understand-Load] ERROR: model_path required (or dump_dir for tok-only)\n");
+-        return NULL;
+-    }
++    // Kanadeic: without an LM the pipeline still turns audio into codes.
+     if (!params->vae_path || !params->dit_path) {
+         fprintf(stderr, "[Understand-Load] ERROR: vae_path and dit_path are required\n");
+         return NULL;
+@@ -133,11 +131,35 @@ int ace_understand_generate(AceUnderstand *      ctx,
+     // acquiring VAE-Enc just for this step. Latents win when both are set.
+     bool have_latents = (src_latents && src_T_latent > 0);
+     bool have_audio   = (src_audio && src_len > 0);
+-    if (!have_latents && !have_audio) {
+-        fprintf(stderr, "[Understand] ERROR: src_audio or src_latents is required\n");
++    // Kanadeic: ready-made codes can be read back without any audio.
++    bool have_codes   = !have_latents && !have_audio && !req->audio_codes.empty();
++    if (!have_latents && !have_audio && !have_codes) {
++        fprintf(stderr, "[Understand] ERROR: src_audio, src_latents or audio_codes is required\n");
+         return -1;
+     }
++    if (have_codes) {
++        for (const char * c = req->audio_codes.c_str(); *c;) {
++            char * end = NULL;
++            long   v   = strtol(c, &end, 10);
++            if (end == c) {
++                c++;
++                continue;
++            }
++            if (v < 0 || v >= AUDIO_CODE_COUNT) {
++                fprintf(stderr, "[Understand] ERROR: audio code %ld out of range\n", v);
++                return -1;
++            }
++            codes.push_back((int) v);
++            c = end;
++        }
++        if (codes.empty()) {
++            fprintf(stderr, "[Understand] ERROR: no audio codes\n");
++            return -1;
++        }
++        fprintf(stderr, "[Understand] %zu codes given, audio skipped\n", codes.size());
++    }
+ 
++    if (!have_codes) {
+     std::vector<float> latents;
+     int                T_25Hz = 0;
+     if (have_latents) {
+@@ -225,6 +247,7 @@ int ace_understand_generate(AceUnderstand *      ctx,
+             fprintf(stderr, "[Understand-Debug] tok_codes: [%d] int32\n", T_5Hz);
+         }
+     }
++    }  // !have_codes
+ 
+     // dump-only mode (no LM loaded): return codes and exit
+     if (!ctx->have_lm) {
+@@ -283,6 +306,18 @@ int ace_understand_generate(AceUnderstand *      ctx,
      MetadataFSM fsm;
      if (fsm_template) {
          fsm = *fsm_template;
@@ -1386,7 +1444,7 @@ index 8fc127f..33d3c1f 100644
      }
  
      // Step 3: build understand prompt
-@@ -350,6 +363,31 @@ int ace_understand_generate(AceUnderstand *      ctx,
+@@ -350,6 +385,31 @@ int ace_understand_generate(AceUnderstand *      ctx,
  
          gen_tokens.push_back(tok);
  
@@ -1635,7 +1693,7 @@ index f1dd582..cef09c5 100644
  // DiT instructions (injected into text encoder cross-attention).
  // Fixed instructions for tasks without track name.
 diff --git a/tools/ace-server.cpp b/tools/ace-server.cpp
-index 0dcaf0b..1b8efa6 100644
+index 0dcaf0b..773f65f 100644
 --- a/tools/ace-server.cpp
 +++ b/tools/ace-server.cpp
 @@ -576,6 +576,20 @@ static void lm_worker(std::shared_ptr<Job> job, std::vector<AceRequest> ace_reqs
@@ -1703,3 +1761,51 @@ index 0dcaf0b..1b8efa6 100644
              groups[0].push_back(v);
          }
          off += sbs;
+@@ -1070,7 +1107,8 @@ static void understand_worker(std::shared_ptr<Job> job,
+                               float *              src_interleaved,
+                               int                  src_len,
+                               std::vector<float>   src_latents,
+-                              int                  src_T_latent) {
++                              int                  src_T_latent,
++                              bool                 codes_only) {
+     if (job->cancel.load()) {
+         free(src_interleaved);
+         job->status.store(JobStatus::CANCELLED);
+@@ -1093,7 +1131,7 @@ static void understand_worker(std::shared_ptr<Job> job,
+     }
+ 
+     AceUnderstandParams p = g_und_params;
+-    p.model_path          = lm_entry->path.c_str();
++    p.model_path          = codes_only ? NULL : lm_entry->path.c_str();
+     p.dit_path            = dit->path.c_str();
+     p.vae_path            = vae_entry->path.c_str();
+ 
+@@ -1218,17 +1256,24 @@ static void handle_understand(const httplib::Request & req, httplib::Response &
+     }
+ 
+     if (!src_interleaved && src_T_latent == 0) {
+-        json_error(res, 400, "Multipart: missing 'audio' or 'src_latents' part");
+-        return;
++        // Kanadeic: audio_codes in the request can stand in for the audio
++        if (ace_req.audio_codes.empty()) {
++            json_error(res, 400, "Multipart: missing 'audio' or 'src_latents' part");
++            return;
++        }
+     }
+ 
++    // Kanadeic: ?codes=1 stops after the tokenizer and returns audio_codes only
++    const bool codes_only = req.has_param("codes") && (src_interleaved || src_T_latent > 0);
++
+     auto job = job_create();
+     fprintf(stderr, "[Server] Job %s created (understand)\n", job->id.c_str());
+ 
+     request_resolve_lm_seed(&ace_req);
+ 
+-    work_push([job, ace_req, src_interleaved, src_len, latents = std::move(src_latents), src_T_latent]() mutable {
+-        understand_worker(job, ace_req, src_interleaved, src_len, std::move(latents), src_T_latent);
++    work_push([job, ace_req, src_interleaved, src_len, latents = std::move(src_latents), src_T_latent,
++               codes_only]() mutable {
++        understand_worker(job, ace_req, src_interleaved, src_len, std::move(latents), src_T_latent, codes_only);
+     });
+ 
+     std::string body = "{\"id\":\"" + job->id + "\"}";

@@ -348,16 +348,34 @@ impl Engine {
         Ok(out)
     }
 
-    /// 音から説明文・歌詞・BPM などを読み取る。
+    /// 音を音声コード(曲の設計図)に変える。
+    pub fn encode(&self, req: &Request, src: Source, cancel: &AtomicBool) -> Result<String> {
+        self.set_stage("音声コードに変換中");
+        let ask = serde_json::json!({ "synth_model": req.synth_model, "lm_model": req.lm_model, "vae": req.vae });
+        let body = Self::form(&ask, &src, &Source::None)?;
+        let (ct, b) = self.job("/understand?codes=1", &format!("multipart/form-data; boundary={BOUNDARY}"), &body, cancel)?;
+        let parts = split_multipart(&ct, &b)?;
+        let v: Vec<Value> = serde_json::from_slice(parts.first().ok_or_else(|| anyhow!("変換の結果が空です"))?)?;
+        match v.first().and_then(|v| v["audio_codes"].as_str()) {
+            Some(c) if !c.is_empty() => Ok(c.into()),
+            _ => bail!("変換の結果が空です"),
+        }
+    }
+
+    /// 音(無ければ req の音声コード)から説明文・歌詞・BPM などを読み取る。
     pub fn understand(&self, req: &Request, src: Source, cancel: &AtomicBool) -> Result<Request> {
         self.set_stage("音を聴き取り中");
         // 聴き取りは生成より低い温度が既定なので、使う項目だけ送る
-        let mini = serde_json::json!({
+        let mut mini = serde_json::json!({
             "synth_model": req.synth_model, "lm_model": req.lm_model, "vae": req.vae,
             "lm_seed": 42, "lm_temperature": 0.3, "lm_top_p": 1.0,
             // 分かっている項目は先に教える(言語の取り違えを防ぐ)
             "vocal_language": req.vocal_language, "bpm": req.bpm, "keyscale": req.keyscale,
         });
+        if matches!(src, Source::None) {
+            // 音が無ければ、音声コードだけを手がかりにする
+            mini["audio_codes"] = req.audio_codes.clone().into();
+        }
         let body = Self::form(&mini, &src, &Source::None)?;
         let (ct, b) = self.job("/understand", &format!("multipart/form-data; boundary={BOUNDARY}"), &body, cancel)?;
         let parts = split_multipart(&ct, &b)?;

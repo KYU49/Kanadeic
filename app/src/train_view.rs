@@ -15,7 +15,6 @@ use kanadeic_core::settings;
 use kanadeic_core::train::{self, Dataset, Params};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::path::PathBuf;
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -56,9 +55,34 @@ const NUMS: &[(&str, NumSpec)] = &[
     ("seed", spec("seed", (0., 9999.), 1.)),
     ("cfg", spec("CFG を外す割合", (0., 0.5), 0.05)),
     ("max", spec("1 曲の上限", (30., 600.), 10.).unit("秒")),
+    ("shift", spec("シフト", (0., 5.), 0.1).zero("自動")),
     ("factor", spec("LoKr の分け方", (-1., 32.), 1.).zero("自動")),
     ("genre", spec("ジャンルを使う割合", (0., 100.), 5.).unit("%")),
 ];
+
+/// 数値の欄の意味。
+fn about(key: &str) -> &'static str {
+    match key {
+        "epochs" => "全部の曲を何回くり返して覚えさせるか。少ないと効きが弱く、多すぎると教材にそっくりな曲しか作れなくなります。10 曲までなら 200〜500 回、50 曲までなら 100〜200 回が目安です",
+        "lr" => "1 回に覚える量。大きいと早く覚えますが、音が崩れやすくなります。ふつうは 1 のままで大丈夫です",
+        "rank" => "覚えられる量(LoRA の大きさ)。試すだけなら 16、ふつうは 32〜64、曲が多ければ 128。大きいほど GPU のメモリを使います",
+        "save" => "この回数ごとに、途中の状態を残します。覚えすぎたときは、手前の状態を LoRA として取り出せます",
+        "alpha" => "覚えた内容の効きの強さ。Rank の 2 倍がふつうです",
+        "dropout" => "ときどき一部を休ませて、丸暗記を防ぎます",
+        "batch" => "一度に学ぶ曲数。増やすと GPU のメモリを多く使います。16 GB なら 1 にします",
+        "accumulation" => "何回分の学びをまとめて反映するか。増やすと安定しますが、反映の回数は減ります",
+        "warmup" => "始めの何歩かけて、学習率を少しずつ上げるか",
+        "decay" => "覚えた数値が大きくなりすぎないように抑える力",
+        "grad" => "1 回に変えてよい量の上限。学習が急に乱れるのを防ぎます",
+        "cfg" => "ときどき説明を隠して学ばせる割合。説明への従いやすさを保ちます",
+        "max" => "これより長い曲は、先頭からここまでを使います。短くするとメモリを節約できます",
+        "seed" => "同じ値なら、同じ順番で学びます",
+        "shift" => "できた LoRA に記録として残す値です。今の公式の学習では、変えても結果は変わりません。自動なら turbo は 3、ほかは 1 です",
+        "factor" => "行列の分け方。小さいほど覚えられる量が増え、ファイルも大きくなります",
+        "genre" => "この割合の曲は、説明の代わりに「ジャンル」の言葉で学ばせます。ふつうは 0 にします",
+        _ => "",
+    }
+}
 
 impl TrainView {
     pub fn new(studio: Entity<Studio>, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -282,17 +306,13 @@ impl TrainView {
     }
 
     fn label(&mut self, all: bool, cx: &mut Context<Self>) {
-        use kanadeic_core::gpu::Role;
         let samples: Vec<_> = self.s.data.samples.iter().cloned().enumerate().filter(|(_, s)| all || !s.labeled).collect();
         if samples.is_empty() {
             return;
         }
         let metas = !self.s.skip_metas;
         let m = self.studio.read(cx).models();
-        let r = (|| {
-            anyhow::Ok(kanadeic_core::request::Request { synth_model: m.pick(Role::Turbo)?, lm_model: m.pick(Role::Lm)?, vae: m.pick(Role::Vae)?, ..Default::default() })
-        })();
-        match r {
+        match m.reader() {
             Ok(req) => self.studio.update(cx, |s, cx| s.submit(tr("曲の説明を付ける"), Work::Label { samples, models: Box::new(req), metas }, cx)),
             Err(e) => self.say(Err(e), cx),
         }
@@ -367,6 +387,7 @@ impl TrainView {
         let todo = d.samples.iter().filter(|s| !s.labeled).count();
         section("1. 教材にする曲")
             .child(ui::hint(tr("まねしたい雰囲気や声の曲を 5〜30 曲ほど用意します。自分に使う権利がある曲だけにしてください。")))
+            .child(ui::hint(tr("曲と同じ名前の .lyrics.txt(歌詞)や .caption.txt(説明)を並べておくと、一緒に読み込みます。曲の名前を押すと、中身を直せます。")))
             .child(
                 div()
                     .flex()
@@ -421,6 +442,7 @@ impl TrainView {
                         .child(ui::button("relabel", "すべて付け直す", Kind::Quiet).on_click(cx.listener(|s, _, _, cx| s.label(true, cx))))
                         .child(ui::hint(trf("{} 曲のうち {} 曲に、まだ説明がありません", &[&d.samples.len().to_string(), &todo.to_string()]))),
                 )
+                .child(ui::hint(tr("説明と歌詞は、AI が曲を聴いて書きます。歌詞は聴き間違いが多いので、始める前に目を通して直してください。")))
                 .child(ui::toggle("skip-metas", "BPM・キー・拍子は付けない", self.s.skip_metas, cx.listener(|this, v: &bool, _, cx| {
                     this.s.skip_metas = *v;
                     this.touched(cx);
@@ -476,7 +498,8 @@ impl TrainView {
     fn render_params(&self, cx: &Context<Self>) -> Div {
         let me = cx.entity().downgrade();
         let p = &self.s.params;
-        let nums = |k: &[&str]| k.iter().map(|k| self.nums[*k].clone()).collect::<Vec<_>>();
+        let num = |k: &str| div().flex().flex_col().child(self.nums[k].clone()).child(ui::hint(tr(about(k))).pl(px(106.)));
+        let nums = |k: &[&str]| k.iter().map(|k| num(k)).collect::<Vec<_>>();
         let on = |id: &'static str, label: &str, v: bool, f: fn(&mut Saved, bool)| {
             ui::toggle(id, label, v, cx.listener(move |this, v: &bool, _, cx| {
                 f(&mut this.s, *v);
@@ -493,37 +516,90 @@ impl TrainView {
                     this.touched(cx);
                 })
                 .ok();
-            }))))
+            }))).child(ui::hint(tr("迷ったら LoRA。LoKr は少ない回数で覚えやすい、試験的な方式です"))))
             .children(nums(&["epochs", "lr", "rank", "save"]))
             .child(div().flex().child(ui::chip("more", "くわしい設定", self.more).on_click(cx.listener(|this, _, _, cx| {
                 this.more = !this.more;
                 cx.notify();
             }))))
             .when(self.more, |d| {
-                d.children(nums(&["alpha", "dropout", "batch", "accumulation", "warmup", "decay", "grad", "cfg", "max", "seed", "genre"]))
-                    .child(row("最適化").child(div().w(px(200.)).child(self.picks["optimizer"].clone())))
+                d.children(nums(&["alpha", "dropout", "batch", "accumulation", "warmup", "decay", "grad", "cfg", "max", "seed", "genre", "shift"]))
+                    .child(row("最適化").child(div().w(px(200.)).child(self.picks["optimizer"].clone())).child(ui::hint(tr("adamw8bit はメモリを節約します。prodigy は学習率を自分で決めます(上の学習率は使いません)"))))
                     .child(row("学習率の変え方").child(div().w(px(200.)).child(self.picks["scheduler"].clone())))
                     .child(row("合言葉の入れ方").child(div().w(px(200.)).child(self.picks["position"].clone())))
                     .child(row("途中から続ける").child(div().flex_1().child(ui::input(&self.inputs["resume"]))))
-                    .children(train::checkpoints(&settings::config_dir().join("training"), &self.s.data.metadata.name).into_iter().enumerate().map(|(i, c)| {
-                        let t = c.display().to_string();
-                        ui::menu_item(("ckpt", i), "save", &t).on_click(cx.listener(move |this, _, _, cx| {
-                            this.s.params.resume = t_of(&c);
-                            this.resync = true;
-                            this.touched(cx);
-                        }))
-                    }))
                     .child(on("ckpting", "メモリを節約する(少し遅い)", p.checkpointing, |s, v| s.params.checkpointing = v))
                     .child(on("offload", "使わない部品をメインメモリへ移す", p.offload, |s, v| s.params.offload = v))
                     .child(on("reuse", "前回変換した教材を使い回す", self.s.reuse, |s, v| s.reuse = v))
                     .when(p.lokr, |d| {
-                        d.child(self.nums["factor"].clone())
+                        d.child(num("factor"))
+                            .child(on("source", "教材を LoKr 用に変換する", p.lokr_source, |s, v| s.params.lokr_source = v))
+                            .child(ui::hint(tr("公式の「Preprocess For: LoKr」と同じ変換です。曲の音そのものも手がかりに入れて学ばせます。切ると LoRA と同じ変換になります")))
                             .child(on("both", "両方の行列を分ける", p.lokr_decompose_both, |s, v| s.params.lokr_decompose_both = v))
                             .child(on("tucker", "Tucker 分解", p.lokr_tucker, |s, v| s.params.lokr_tucker = v))
                             .child(on("scalar", "Scalar を使う", p.lokr_scalar, |s, v| s.params.lokr_scalar = v))
                             .child(on("dora", "DoRA", p.lokr_dora, |s, v| s.params.lokr_dora = v))
                     })
             })
+    }
+
+    /// 途中保存を LoRA として、作るときに選べる場所へ写す。
+    fn take_out(&mut self, from: &std::path::Path, cx: &mut Context<Self>) {
+        let name = kanadeic_core::export::safe_name(&self.s.data.metadata.name);
+        let name = train::checkpoint_info(from).map_or(name.clone(), |(e, _)| format!("{name}-epoch{e}"));
+        let r = train::install(from, &self.studio.read(cx).settings.adapters_dir, &name);
+        self.studio.update(cx, |s, cx| match r {
+            Ok(n) => {
+                s.say(trf("左の欄の「LoRA」で「{}」を選べるようにしました", &[&n]));
+                s.rescan(cx);
+            }
+            Err(e) => s.say_error(tr(&format!("{e:#}"))),
+        });
+    }
+
+    /// 途中保存の一覧。
+    fn render_saves(&self, cx: &Context<Self>) -> Div {
+        let list = train::checkpoints(&settings::config_dir().join("training"), &self.s.data.metadata.name);
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .when(!list.is_empty(), |d| {
+                d.pt(px(10.)).child(ui::caption("途中保存")).child(ui::hint(tr("学習の途中の状態です。最後まで学んだものが教材に似すぎるときは、手前のものを取り出して試してください")))
+            })
+            .children(list.into_iter().enumerate().map(|(i, c)| {
+                let text = match train::checkpoint_info(&c) {
+                    Some((e, l)) => trf("{} 回目(誤差 {})", &[&e.to_string(), &format!("{l:.4}")]),
+                    None => c.file_name().unwrap_or_default().to_string_lossy().to_string().into(),
+                };
+                let on = self.s.params.resume == t_of(&c);
+                let (a, b) = (c.clone(), c);
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .h(px(32.))
+                    .border_b_1()
+                    .border_color(theme::line().opacity(0.6))
+                    .child(div().flex_1().min_w_0().truncate().text_size(px(12.5)).child(text))
+                    .child(ui::button(("take", i), "LoRA として取り出す", Kind::Outline).on_click(cx.listener(move |this, _, _, cx| this.take_out(&a, cx))))
+                    .child(ui::button(("resume", i), if on { "ここから続ける ✓" } else { "ここから続ける" }, Kind::Quiet).on_click(cx.listener(move |this, _, _, cx| {
+                        this.s.params.resume = if on { String::new() } else { t_of(&b) };
+                        this.resync = true;
+                        this.touched(cx);
+                    })))
+            }))
+    }
+
+    /// 学習で何ができるか。
+    fn render_intro(&self) -> Div {
+        let step = |n: &str, t: &str| div().flex().gap(px(8.)).child(div().w(px(16.)).flex_none().text_color(theme::accent()).font_weight(FontWeight::BOLD).child(n.to_string())).child(div().flex_1().min_w_0().child(ui::hint(tr(t))));
+        section("学習でできること")
+            .child(div().text_size(px(13.)).line_height(px(21.)).child(tr("手持ちの曲の「らしさ」(曲調、楽器の鳴らし方、歌い方など)を AI に覚えさせ、「LoRA」という小さな追加データにします。左の欄で LoRA を選ぶと、そのらしさを帯びた新しい曲を作れます。元のモデルは書き換えません。")))
+            .child(step("1", "覚えさせたい曲を集め、説明と歌詞を付けます。"))
+            .child(step("2", "名前とくり返す回数を決めます。ほかはそのままで構いません。"))
+            .child(step("3", "学習を始めます。時間は「曲数 × 回数」に比例します。その間、曲は作れません。"))
+            .child(step("4", "左の欄の「LoRA(学習した個性)」で選び、効きの強さを変えながら曲を作ります。"))
     }
 
     fn render_run(&self, cx: &Context<Self>) -> Div {
@@ -566,11 +642,12 @@ impl TrainView {
             .when_some(st.error.clone(), |d, e| d.child(div().text_size(px(12.5)).text_color(theme::danger()).child(e)))
             .when_some(st.done.clone(), |d, n| d.child(div().text_color(theme::accent()).child(trf("できました。左の欄の「LoRA」で「{}」を選べます。", &[&n]))))
             .when(st.losses.len() > 1, |d| d.child(ui::caption("誤差の変化(下がるほどよく覚えています)")).child(loss_chart(st.losses.clone())))
+            .when(!st.running, |d| d.child(self.render_saves(cx)))
             .when(!st.log.is_empty(), |d| d.child(log_box("train-log", st.log.clone())))
     }
 }
 
-fn t_of(p: &PathBuf) -> String {
+fn t_of(p: &std::path::Path) -> String {
     p.display().to_string()
 }
 
@@ -591,6 +668,7 @@ fn get(s: &Saved, key: &str) -> f32 {
         "seed" => p.seed as f32,
         "cfg" => p.cfg_ratio,
         "max" => p.max_duration as f32,
+        "shift" => p.shift,
         "factor" => p.lokr_factor as f32,
         _ => s.data.metadata.genre_ratio as f32,
     }
@@ -613,6 +691,7 @@ fn put(s: &mut Saved, key: &str, v: f32) {
         "seed" => p.seed = v as u32,
         "cfg" => p.cfg_ratio = v,
         "max" => p.max_duration = v as u32,
+        "shift" => p.shift = v,
         "factor" => p.lokr_factor = v as i32,
         _ => s.data.metadata.genre_ratio = v as u32,
     }
@@ -665,7 +744,7 @@ impl Render for TrainView {
         }
         debug_assert!(!self.subs.is_empty());
         div().size_full().bg(theme::panel()).child(div().size_full().overflow_y_scrollbar().child(
-            div().max_w(px(860.)).mx_auto().p(px(24.)).flex().flex_col().child(self.render_data(cx)).child(self.render_params(cx)).child(self.render_run(cx)),
+            div().max_w(px(860.)).mx_auto().p(px(24.)).flex().flex_col().child(self.render_intro()).child(self.render_data(cx)).child(self.render_params(cx)).child(self.render_run(cx)),
         ))
     }
 }

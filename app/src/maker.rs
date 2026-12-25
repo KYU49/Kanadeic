@@ -1,7 +1,7 @@
 //! 左の欄。何を作るかを選び、説明・歌詞・品質などを決めて「作る」。
 
 use crate::lang::{tr, trf};
-use crate::studio::{Assist, Event, Studio, Work};
+use crate::studio::{Assist, Event, Sound, Studio, Work};
 use crate::ui::{self, Changed, Kind, Num, NumSpec, Pick, spec};
 use crate::{ime, theme};
 use gpui::{prelude::*, *};
@@ -69,11 +69,15 @@ fn num_ref<'a>(f: &'a mut Form, key: &str) -> &'a mut f32 {
         "bpm" => &mut f.bpm,
         "count" => &mut f.count,
         "cover" => &mut f.cover_strength,
+        "cover_keep" => &mut f.cover_keep,
         "remix" => &mut f.remix_change,
+        "remix_follow" => &mut f.remix_follow,
         "repaint" => &mut f.repaint_strength,
         "extend" => &mut f.extend_len,
         "overlap" => &mut f.extend_overlap,
         "restyle" => &mut f.restyle_change,
+        "restyle_from" => &mut f.restyle_from,
+        "restyle_avg" => &mut f.restyle_avg,
         "adapter" => &mut f.adapter_scale,
         "steps" => &mut a.steps,
         "guidance" => &mut a.guidance,
@@ -88,6 +92,7 @@ fn num_ref<'a>(f: &'a mut Form, key: &str) -> &'a mut f32 {
         "lat_scale" => &mut a.latent_rescale,
         "retake" => &mut a.retake_variance,
         "lm_chunk" => &mut a.lm_chunk,
+        "codes_strength" => &mut a.codes_strength,
         "temp" => &mut a.lm_temperature,
         "lm_cfg" => &mut a.lm_cfg,
         "top_p" => &mut a.lm_top_p,
@@ -120,6 +125,8 @@ fn text_ref<'a>(f: &'a mut Form, key: &str) -> &'a mut String {
         "retake_seed" => &mut f.adv.retake_seed,
         "lm_seed" => &mut f.adv.lm_seed,
         "codes" => &mut f.adv.codes,
+        "source_caption" => &mut f.source_caption,
+        "source_lyrics" => &mut f.source_lyrics,
         _ => unreachable!("知らない文字項目: {key}"),
     }
 }
@@ -129,11 +136,15 @@ const NUMS: &[(&str, NumSpec)] = &[
     ("bpm", spec("テンポ(BPM)", (0., 240.), 1.).zero("自動")),
     ("count", spec("作る曲数", (1., 16.), 1.)),
     ("cover", spec("元の流れの強さ", (0., 1.), 0.05)),
+    ("cover_keep", spec("元の音を残す量", (0., 1.), 0.05)),
     ("remix", spec("変える強さ", (0., 1.), 0.05)),
+    ("remix_follow", spec("元の流れの強さ", (0., 1.), 0.05)),
     ("repaint", spec("作り替えの強さ", (0., 1.), 0.05)),
     ("extend", spec("足す長さ", (5., 240.), 5.).unit("秒")),
     ("overlap", spec("つなぎ目の重なり", (0., 10.), 0.5).unit("秒")),
     ("restyle", spec("変える強さ", (0.05, 1.), 0.05)),
+    ("restyle_from", spec("変え始める位置", (0., 0.95), 0.05)),
+    ("restyle_avg", spec("ならす回数", (1., 8.), 1.)),
     ("adapter", spec("LoRA の効き", (0., 2.), 0.05)),
     ("steps", spec("ステップ数", (0., 200.), 1.).zero("自動")),
     ("guidance", spec("ガイダンス", (0., 15.), 0.1).zero("自動")),
@@ -148,6 +159,7 @@ const NUMS: &[(&str, NumSpec)] = &[
     ("lat_scale", spec("潜在スケール", (0.5, 1.5), 0.01)),
     ("retake", spec("別テイクの差", (0., 1.), 0.05).zero("切")),
     ("lm_chunk", spec("まとめる曲数", (1., 8.), 1.)),
+    ("codes_strength", spec("設計図の強さ", (0., 1.), 0.05)),
     ("temp", spec("温度", (0., 2.), 0.05)),
     ("lm_cfg", spec("LM の CFG", (1., 3.), 0.1)),
     ("top_p", spec("Top-P", (0., 1.), 0.05)),
@@ -217,6 +229,8 @@ impl Maker {
         for (key, rows, hold) in [
             ("caption", (3, 8), "どんな曲にしたいか、自由に書いてください"),
             ("lyrics", (6, 18), "[Verse]\n1 行ずつ歌詞を書きます\n\n[Chorus]\n見出しで曲の構成を決められます"),
+            ("source_caption", (2, 6), "空なら、曲に付いている説明を使います"),
+            ("source_lyrics", (2, 10), "空なら、曲に付いている歌詞を使います"),
         ] {
             let v = text_ref(&mut f, key).clone();
             let a = cx.new(|cx| {
@@ -269,6 +283,11 @@ impl Maker {
         }));
         subs.push(cx.subscribe(&studio, |this: &mut Self, _, e: &Event, cx| match e {
             Event::Drafted(kind, r) => this.drafted(*kind, r, cx),
+            Event::Coded(c) => {
+                this.f.adv.codes = c.clone();
+                this.resync = true;
+                this.touched(cx);
+            }
             Event::Finished(ok) if this.endless => {
                 if *ok && this.studio.read(cx).jobs.is_empty() {
                     this.make(cx);
@@ -473,7 +492,11 @@ impl Maker {
             self.f.lyrics = r.lyrics.clone();
             self.f.auto_lyrics = false;
         }
-        if kind == Assist::Draft {
+        if kind == Assist::Read {
+            self.f.voice = if words { Voice::Any } else { Voice::None };
+            self.f.language = r.vocal_language.clone();
+        }
+        if matches!(kind, Assist::Draft | Assist::Read) {
             self.f.bpm = r.bpm as f32;
             self.f.key = r.keyscale.clone();
             self.f.time = r.timesignature.clone();
@@ -495,11 +518,66 @@ impl Maker {
                     Assist::Draft => "曲の下書き",
                     Assist::Caption => "説明を整える",
                     Assist::Lyrics => "歌詞を整える",
+                    Assist::Read => "音声コードを読み取る",
                 };
                 s.submit(tr(t), Work::Assist { kind, req: Box::new(req), writer }, cx)
             }
             Err(e) => s.say_error(tr(&format!("{e:#}"))),
         });
+    }
+
+    /// 音を音声コードに変えて欄に入れる。None なら開いている曲、あればそのファイル。
+    fn encode(&mut self, file: Option<PathBuf>, cx: &mut Context<Self>) {
+        let live = self.live.clone();
+        self.studio.update(cx, |s, cx| {
+            let from = match (file, live) {
+                (Some(p), _) => Sound::File(p),
+                (None, Some(l)) => Sound::Doc(l.doc),
+                (None, None) => return s.say_error(tr("先に曲を開いてください")),
+            };
+            match s.models().reader() {
+                Ok(r) => s.submit(tr("音声コードに変換"), Work::Encode { from, models: Box::new(r) }, cx),
+                Err(e) => s.say_error(tr(&format!("{e:#}"))),
+            }
+        });
+    }
+
+    fn encode_file(&mut self, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some(tr("音を選ぶ")) });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(p))) = rx.await {
+                this.update(cx, |this, cx| this.encode(p.into_iter().next(), cx)).ok();
+            }
+        })
+        .detach();
+    }
+
+    /// 音声コードだけから、説明・歌詞・テンポなどを読み取る。
+    fn read_codes(&mut self, cx: &mut Context<Self>) {
+        let codes = self.f.adv.codes.trim().to_string();
+        self.studio.update(cx, |s, cx| {
+            if codes.is_empty() {
+                return s.say_error(tr("先に音声コードを入れてください"));
+            }
+            match s.models().reader() {
+                Ok(r) => {
+                    let req = Request { audio_codes: codes, ..r };
+                    s.submit(tr("音声コードを読み取る"), Work::Assist { kind: Assist::Read, req: Box::new(req), writer: None }, cx)
+                }
+                Err(e) => s.say_error(tr(&format!("{e:#}"))),
+            }
+        });
+    }
+
+    /// 元の曲に付いている説明と歌詞を、書き換えられるように欄へ写す。
+    fn copy_source(&mut self, cx: &mut Context<Self>) {
+        let live = self.live.as_ref().filter(|l| Some(&l.id) == self.source.as_ref()).map(|l| l.request.clone());
+        let r = live.or_else(|| self.source.as_ref().and_then(|id| self.studio.read(cx).song(id)).map(|s| s.request.clone()));
+        if let Some(r) = r {
+            (self.f.source_caption, self.f.source_lyrics) = (r.caption, r.lyrics);
+            self.resync = true;
+            self.touched(cx);
+        }
     }
 
     fn pick_files(&mut self, slot: Slot, cx: &mut Context<Self>) {
@@ -722,6 +800,7 @@ impl Maker {
                 let text = match (self.f.range, total) {
                     (Some((a, b)), _) => trf("範囲: {} 〜 {}", &[&ui::clock1(a), &ui::clock1(b)]),
                     (None, Some(_)) if self.f.task == Task::Restyle => tr("範囲を選ばなければ、曲全体を変えます"),
+                    (None, Some(_)) if self.f.task == Task::AddPart => tr("範囲を選ばなければ、曲全体に足します"),
                     (None, Some(_)) => tr("曲を開いて、波形の上をドラッグして範囲を選んでください"),
                     _ => tr("先に曲を選んでください"),
                 };
@@ -940,14 +1019,27 @@ impl Maker {
             }))
     }
 
-    fn render_task(&self) -> Div {
+    fn render_task(&self, cx: &Context<Self>) -> Div {
         let d = div().flex().flex_col().gap(px(4.));
         match self.f.task {
-            Task::Cover => d.child(self.num("cover")),
-            Task::Remix => d.child(self.num("remix")),
+            Task::Cover => d
+                .child(self.num("cover"))
+                .child(self.num("cover_keep"))
+                .child(ui::hint(tr("元のメロディが崩れるときは「元の音を残す量」を 0.1〜0.25 にします。上げるほど元の曲そのものに近づきます"))),
+            Task::Remix => d
+                .child(self.num("remix"))
+                .child(self.num("remix_follow"))
+                .child(ui::hint(tr("「元の流れの強さ」を下げると、後半の仕上げを新しい説明に任せます"))),
             Task::Repaint => d.child(self.pick("作り替え方", "repaint_mode")).when(self.f.repaint_mode == "balanced", |d| d.child(self.num("repaint"))),
             Task::Extend => d.child(self.num("extend")).child(self.num("overlap")),
-            Task::Restyle => d.child(self.num("restyle")),
+            Task::Restyle => d.child(self.num("restyle")).when(self.f.restyle_flow, |d| {
+                d.child(self.num("restyle_from"))
+                    .child(self.num("restyle_avg"))
+                    .child(ui::hint(tr("「変え始める位置」を上げるほど、元の曲に近づきます(目安は 0.05〜0.2)。「ならす回数」を増やすと安定しますが、その分だけ遅くなります")))
+                    .child(ui::field("元の曲の説明", self.area("source_caption")))
+                    .child(ui::field("元の曲の歌詞", self.area("source_lyrics")))
+                    .child(div().flex().child(ui::button("copy-source", "元の曲から写す", Kind::Outline).on_click(cx.listener(|this, _, _, cx| this.copy_source(cx)))))
+            }),
             _ => d,
         }
     }
@@ -1025,7 +1117,17 @@ impl Maker {
                     .child(self.num("lm_chunk"))
                     .child(self.line("LM の seed", "lm_seed"))
                     .child(self.line("音声コード", "codes"))
-                    .child(ui::hint(tr("曲の「作り方を左の欄に戻す」を押すと、その曲の音声コードが入ります。取り込んだ曲は、先に「音から下書き」をしてください")))
+                    .child(self.num("codes_strength"))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap(px(6.))
+                            .child(ui::button("encode-open", "開いている曲から作る", Kind::Outline).on_click(cx.listener(|this, _, _, cx| this.encode(None, cx))))
+                            .child(ui::button("encode-file", "ファイルから作る", Kind::Outline).on_click(cx.listener(|this, _, _, cx| this.encode_file(cx))))
+                            .child(ui::button("read-codes", "説明と歌詞を読み取る", Kind::Outline).on_click(cx.listener(|this, _, _, cx| this.read_codes(cx)))),
+                    )
+                    .child(ui::hint(tr("音声コードは、曲の設計図を数字で書いたものです。入れておくと、その設計図のとおりに作ります。「設計図の強さ」を下げると、後半の仕上げを自由に作ります")))
             }))
     }
 
@@ -1048,8 +1150,14 @@ impl Maker {
             }
             Err(e) => tr(&format!("{e:#}")),
         };
-        let applies = self.f.task.uses_range() && self.live.as_ref().is_some_and(|l| Some(&l.id) == self.source.as_ref());
-        let label = if self.preparing { "準備中…" } else if applies && self.f.apply { "この曲を直す" } else { "作る" };
+        let task = self.f.task;
+        let applies = task.uses_range() && self.live.as_ref().is_some_and(|l| Some(&l.id) == self.source.as_ref());
+        let label = match (self.preparing, applies && self.f.apply, task) {
+            (true, ..) => "準備中…",
+            (_, true, Task::AddPart) => "この曲に足す",
+            (_, true, _) => "この曲を直す",
+            _ => "作る",
+        };
         div()
             .flex()
             .flex_col()
@@ -1107,7 +1215,7 @@ impl Maker {
 }
 
 /// 元の曲の音と歌詞をそろえる。編集中ならその状態を使う。
-fn load_source(lib: &Library, s: &Song, live: Option<Live>) -> anyhow::Result<SourceSong> {
+pub fn load_source(lib: &Library, s: &Song, live: Option<Live>) -> anyhow::Result<SourceSong> {
     Ok(match live {
         Some(l) => SourceSong {
             input: Audio { pcm: l.doc.render(), latent: if l.clean { lib.latent(s) } else { None }, song: Some(s.id.clone()) },
@@ -1172,7 +1280,7 @@ impl Render for Maker {
                 d.child(self.toggle("flow", "元の流れをよく保つ(sft / base を使う・遅い)", self.f.restyle_flow, cx, |f, v| f.restyle_flow = v))
             })
             .when(group == 2, |d| d.child(self.render_tracks(cx)))
-            .when(matches!(task, Task::Cover | Task::Remix | Task::Repaint | Task::Extend | Task::Restyle), |d| d.child(self.render_task()))
+            .when(matches!(task, Task::Cover | Task::Remix | Task::Repaint | Task::Extend | Task::Restyle), |d| d.child(self.render_task(cx)))
             .when(task != Task::Extract, |d| d.child(self.render_caption(cx)).child(self.render_voice(cx)))
             .when(task.uses_lyrics() && self.f.voice != Voice::None, |d| d.child(self.render_lyrics(cx)))
             .when(task == Task::New, |d| d.child(self.render_length(cx)))

@@ -1,5 +1,6 @@
 //! アプリの中心。設定・曲の一覧・再生・作業の待ち行列を持ち、重い仕事を裏のスレッドへ渡す。
 
+use crate::api::Server;
 use crate::lang::{tr, trf};
 use gpui::{prelude::*, *};
 use kanadeic_core::edit::Doc;
@@ -27,11 +28,20 @@ pub enum Assist {
     Draft,
     Caption,
     Lyrics,
+    /// 音声コードから、説明・歌詞・BPM などを読み取る
+    Read,
+}
+
+/// 音声コードに変える元。
+pub enum Sound {
+    File(PathBuf),
+    Doc(Doc),
 }
 
 pub enum Work {
     Make { plan: Box<Plan>, edit: Option<String> },
     Assist { kind: Assist, req: Box<Request>, writer: Option<String> },
+    Encode { from: Sound, models: Box<Request> },
     Inspect { song: Box<Song>, score: Option<f32> },
     Transcribe { song: Box<Song>, models: Box<Request> },
     Label { samples: Vec<(usize, Sample)>, models: Box<Request>, metas: bool },
@@ -42,10 +52,30 @@ enum Msg {
     Updated(Box<Song>),
     Edit { song: String, out: Box<Output>, splice: Option<Splice>, base_len: usize },
     Drafted(Assist, Box<Request>),
+    Coded(String),
     Labeled(usize, Box<Sample>),
     Made(usize),
     Done(Option<String>),
     Imported(Result<Box<Song>, String>),
+    Ask(Ask),
+}
+
+type Ask = Box<dyn FnOnce(&mut Studio, &mut Context<Studio>) + Send>;
+
+/// ほかのスレッドから Studio に触るための取り次ぎ。
+#[derive(Clone)]
+pub struct Link(Sender<Msg>);
+
+impl Link {
+    /// 画面のスレッドで f を行い、結果を待つ。
+    pub fn run<R: Send + 'static>(&self, f: impl FnOnce(&mut Studio, &mut Context<Studio>) -> R + Send + 'static) -> anyhow::Result<R> {
+        let (tx, rx) = channel();
+        let ask: Ask = Box::new(move |s, cx| {
+            let _ = tx.send(f(s, cx));
+        });
+        self.0.send(Msg::Ask(ask)).map_err(|_| anyhow::anyhow!("Kanadeic が終了しています"))?;
+        rx.recv_timeout(Duration::from_secs(20)).map_err(|_| anyhow::anyhow!("Kanadeic が応えません"))
+    }
 }
 
 pub enum Event {
@@ -53,6 +83,7 @@ pub enum Event {
     Changed(String),
     Edit { song: String, out: Box<Output>, splice: Option<Splice>, base_len: usize },
     Drafted(Assist, Box<Request>),
+    Coded(String),
     Labeled(usize, Box<Sample>),
     /// 作業が終わった(うまくいったか)
     Finished(bool),
@@ -73,6 +104,21 @@ pub struct Job {
     work: Option<(Work, EngineConfig)>,
     pub running: bool,
     pub started: Option<Instant>,
+    /// できた曲
+    pub songs: Vec<String>,
+    /// 外からの依頼か(結果を画面の欄には入れない)
+    outside: bool,
+    draft: Option<Request>,
+}
+
+/// 終わった作業の記録。
+pub struct Report {
+    pub id: u64,
+    pub title: SharedString,
+    pub state: &'static str,
+    pub songs: Vec<String>,
+    pub draft: Option<Request>,
+    pub error: Option<String>,
 }
 
 #[derive(Clone, Default)]
@@ -99,6 +145,9 @@ pub struct Studio {
     pub songs: Vec<Song>,
     pub local: Vec<Local>,
     pub jobs: Vec<Job>,
+    /// 終わった作業(新しい順)
+    pub reports: Vec<Report>,
+    pub api: Option<Server>,
     pub progress: Progress,
     pub deck: Option<String>,
     pub toast: Option<Toast>,
@@ -137,7 +186,7 @@ impl Studio {
             }
         })
         .detach();
-        Self {
+        let mut me = Self {
             gpu: gpu::detect(),
             settings,
             engine,
@@ -146,6 +195,8 @@ impl Studio {
             songs,
             local,
             jobs: vec![],
+            reports: vec![],
+            api: None,
             progress: Progress::default(),
             deck: None,
             toast: None,
@@ -160,6 +211,23 @@ impl Studio {
             next_id: 0,
             load_seq: 0,
             save_at: None,
+        };
+        me.open_api();
+        me
+    }
+
+    /// 設定に合わせて、外からの依頼の窓口を開け閉めする。
+    pub fn open_api(&mut self) {
+        let (on, port) = (self.settings.api, self.settings.api_port);
+        if on && self.api.as_ref().is_some_and(|a| a.port == port) {
+            return;
+        }
+        self.api = None;
+        if on {
+            match Server::start(port, Link(self.back.clone())) {
+                Ok(a) => self.api = Some(a),
+                Err(e) => self.say_error(format!("{e:#}")),
+            }
         }
     }
 
@@ -225,19 +293,27 @@ impl Studio {
     }
 
     pub fn submit(&mut self, title: impl Into<SharedString>, work: Work, cx: &mut Context<Self>) {
+        if let Err(e) = self.enqueue(title, work, false, cx) {
+            self.say_error(tr(&e));
+        }
+    }
+
+    /// 作業を列に加え、その番号を返す。
+    pub fn enqueue(&mut self, title: impl Into<SharedString>, work: Work, outside: bool, cx: &mut Context<Self>) -> Result<u64, String> {
+        if self.trainer.status().running {
+            return Err("学習が終わってから作ってください(GPU のメモリが足りなくなります)".into());
+        }
         let (total, batch, codes) = match &work {
             Work::Make { plan, .. } => (plan.job.seeds.len(), plan.job.max_batch, (plan.job.request.duration * 5.0) as u32),
             Work::Label { samples, .. } => (samples.len(), 1, 0),
             _ => (1, 1, 0),
         };
-        let config = match self.config(batch) {
-            Ok(c) => c,
-            Err(e) => return self.say_error(e),
-        };
+        let config = self.config(batch)?;
         self.next_id += 1;
-        self.jobs.push(Job { id: self.next_id, title: title.into(), total, made: 0, codes, work: Some((work, config)), running: false, started: None });
+        self.jobs.push(Job { id: self.next_id, title: title.into(), total, made: 0, codes, work: Some((work, config)), running: false, started: None, songs: vec![], outside, draft: None });
         self.pump();
         cx.notify();
+        Ok(self.next_id)
     }
 
     fn pump(&mut self) {
@@ -259,7 +335,9 @@ impl Studio {
         if self.jobs.first().is_some_and(|j| j.id == id && j.running) {
             self.cancel.store(true, Ordering::Relaxed);
         } else {
-            self.jobs.retain(|j| j.id != id);
+            for j in self.jobs.extract_if(.., |j| j.id == id) {
+                self.reports.insert(0, Report { id, title: j.title, state: "cancelled", songs: vec![], draft: None, error: None });
+            }
         }
         cx.notify();
     }
@@ -322,11 +400,18 @@ impl Studio {
 
     fn receive(&mut self, m: Msg, cx: &mut Context<Self>) {
         match m {
+            Msg::Ask(f) => f(self, cx),
             Msg::Song(s) => {
+                if let Some(j) = self.jobs.first_mut() {
+                    j.songs.push(s.id.clone());
+                }
                 self.songs.insert(0, *s);
             }
             Msg::Updated(s) => {
                 let id = s.id.clone();
+                if let Some(j) = self.jobs.first_mut() {
+                    j.songs.push(id.clone());
+                }
                 if let Some(o) = self.songs.iter_mut().find(|o| o.id == id) {
                     // 裏で調べている間に変えた題名などは、今のものを残す
                     *o = Song { title: o.title.clone(), favorite: o.favorite, note: o.note.clone(), ..*s };
@@ -335,7 +420,14 @@ impl Studio {
                 cx.emit(Event::Changed(id));
             }
             Msg::Edit { song, out, splice, base_len } => cx.emit(Event::Edit { song, out, splice, base_len }),
-            Msg::Drafted(k, r) => cx.emit(Event::Drafted(k, r)),
+            Msg::Drafted(k, r) => match self.jobs.first_mut().filter(|j| j.outside) {
+                Some(j) => j.draft = Some(*r),
+                None => cx.emit(Event::Drafted(k, r)),
+            },
+            Msg::Coded(c) => {
+                self.say(trf("音声コードを {} 個作りました", &[&c.split(',').count().to_string()]));
+                cx.emit(Event::Coded(c));
+            }
             Msg::Labeled(i, s) => cx.emit(Event::Labeled(i, s)),
             Msg::Made(n) => {
                 if let Some(j) = self.jobs.first_mut() {
@@ -348,12 +440,18 @@ impl Studio {
             }
             Msg::Imported(Err(e)) => self.say_error(e),
             Msg::Done(err) => {
+                let stopped = self.cancel.load(Ordering::Relaxed);
+                let mut ok = err.is_none();
                 if !self.jobs.is_empty() {
-                    self.jobs.remove(0);
+                    let j = self.jobs.remove(0);
+                    let state = if ok { "done" } else if stopped { "cancelled" } else { "failed" };
+                    let error = err.clone().filter(|_| !stopped);
+                    self.reports.insert(0, Report { id: j.id, title: j.title, state, songs: j.songs, draft: j.draft, error });
+                    self.reports.truncate(500);
+                    // 外からの依頼のしくじりでは、画面の「作り続ける」を止めない
+                    ok |= j.outside;
                 }
-                let ok = err.is_none();
                 if let Some(e) = err {
-                    let stopped = self.cancel.load(Ordering::Relaxed);
                     if stopped { self.say(tr("中止しました")) } else { self.say_error(tr(&e)) }
                 }
                 self.pump();
@@ -511,6 +609,7 @@ impl Studio {
 
     /// 終わるときに、動かしたものを片付ける。
     pub fn shutdown(&mut self) {
+        self.api = None;
         self.cancel.store(true, Ordering::Relaxed);
         self.dl_cancel.store(true, Ordering::Relaxed);
         self.trainer.stop();
@@ -572,8 +671,21 @@ fn run(engine: &Engine, lib: &Library, work: Work, tx: &Sender<Msg>, cancel: &At
                 }
                 Assist::Caption => req.caption = writer::enrich(engine, &w, &req.caption, cancel)?,
                 Assist::Lyrics => req.lyrics = writer::arrange(engine, &w, &req.lyrics, cancel)?,
+                Assist::Read => *req = engine.understand(&req, Source::None, cancel)?,
             }
             let _ = tx.send(Msg::Drafted(kind, req));
+            Ok(())
+        }
+        Work::Assist { kind: Assist::Read, req, .. } => {
+            let _ = tx.send(Msg::Drafted(Assist::Read, Box::new(engine.understand(&req, Source::None, cancel)?)));
+            Ok(())
+        }
+        Work::Encode { from, models } => {
+            let pcm = match from {
+                Sound::File(p) => Pcm::load(&p)?,
+                Sound::Doc(d) => d.render(),
+            };
+            let _ = tx.send(Msg::Coded(engine.encode(&models, Source::Pcm(&pcm), cancel)?));
             Ok(())
         }
         Work::Assist { kind, req, .. } => {
