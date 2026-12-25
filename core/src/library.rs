@@ -175,7 +175,8 @@ impl Library {
             s.now = at.unwrap_or(0);
             at.is_some() && s.takes.len() > 1
         });
-        // 前の版は、直した所を区間いっぱいに広げて残していた
+        // 前の版は、直した所を区間いっぱいに広げ、同じ区間の中のものを 1 つにまとめて残していた
+        d.split_spots();
         d.tighten();
         Ok(d)
     }

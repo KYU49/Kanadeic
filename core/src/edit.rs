@@ -47,6 +47,14 @@ pub struct Take {
     pub pcm: Pcm,
 }
 
+impl Take {
+    /// 範囲 r(秒では a〜b)だけを切り出した、新しいバリアント。
+    fn cut(&self, r: &Range, a: f32, b: f32) -> Take {
+        let lines = self.lines.iter().filter(|l| within(l, a, b)).map(|l| Line { text: l.text.clone(), start: l.start - a, end: l.end - a }).collect();
+        Take { id: Take::default().id, lines, pcm: self.pcm[r.clone()].to_vec().into(), ..self.clone() }
+    }
+}
+
 impl Default for Take {
     fn default() -> Self {
         Self { id: uuid::Uuid::new_v4().simple().to_string()[..12].into(), origin: String::new(), caption: String::new(), created: Local::now(), fresh: false, lines: vec![], pcm: Pcm::default() }
@@ -63,11 +71,75 @@ pub struct Spot {
     pub now: usize,
     /// 先頭は直す前の音
     pub takes: Vec<Take>,
+    /// 直した所ごとに分けてある。前の版の記録では false
+    pub exact: bool,
 }
 
 impl Spot {
     pub fn range(&self) -> Range {
         samples(self.start)..samples(self.end)
+    }
+
+    /// 範囲 r で、バリアント i と j の音が同じか。
+    fn same(&self, i: usize, j: usize, r: &Range) -> bool {
+        let (a, b) = (&self.takes[i].pcm[r.clone()], &self.takes[j].pcm[r.clone()]);
+        a.iter().zip(b).all(|(a, b)| !differ(a, b))
+    }
+
+    /// x と y が別々に直した所か。片方だけの直しを引き継いだものや、片方だけを直したものがあれば、別とみなす。
+    fn apart(&self, x: &Range, y: &Range) -> bool {
+        let n = self.takes.len();
+        let kept = |x: &Range, y: &Range| (1..n).any(|i| !self.same(0, i, x) && (i + 1..n).any(|j| self.same(i, j, x) && !self.same(i, j, y)));
+        let only = |x: &Range, y: &Range| (1..n).any(|i| !self.same(0, i, x) && self.same(0, i, y));
+        kept(x, y) || kept(y, x) || (only(x, y) && only(y, x))
+    }
+
+    /// 直した所ごとに分ける。同じ音になったバリアントは 1 つにする。
+    fn split(mut self) -> Vec<Spot> {
+        self.exact = true;
+        let n = self.takes.first().map_or(0, |t| t.pcm.len());
+        if n == 0 || n != self.range().len() || self.takes.iter().any(|t| t.pcm.len() != n) {
+            return vec![self];
+        }
+        // どれかのバリアントで音が違う所を、間の空いた所で区切る
+        let mut parts: Vec<Range> = vec![];
+        for i in (0..n).filter(|i| self.takes[1..].iter().any(|t| differ(&t.pcm[*i], &self.takes[0].pcm[*i]))) {
+            match parts.last_mut() {
+                Some(p) if i - p.end < SPILL / 4 => p.end = i + 1,
+                _ => parts.push(i..i + 1),
+            }
+        }
+        let mut out: Vec<Range> = vec![];
+        for p in parts {
+            match out.last_mut() {
+                Some(q) if !self.apart(q, &p) => q.end = p.end,
+                _ => out.push(p),
+            }
+        }
+        if out.len() < 2 {
+            return vec![self];
+        }
+        let head = self.range().start;
+        out.into_iter()
+            .map(|p| {
+                let r = p.start.saturating_sub(BLEND)..(p.end + BLEND).min(n);
+                let (a, b) = (sec(r.start), sec(r.end));
+                let mut s = Spot { start: sec(head + r.start), end: sec(head + r.end), now: 0, takes: vec![], exact: true };
+                let mut from: Vec<usize> = vec![];
+                for (i, t) in self.takes.iter().enumerate() {
+                    let k = from.iter().position(|j| self.same(*j, i, &r)).unwrap_or(from.len());
+                    if k == from.len() {
+                        from.push(i);
+                        s.takes.push(t.cut(&r, a, b));
+                    }
+                    s.takes[k].fresh &= t.fresh;
+                    if i == self.now {
+                        s.now = k;
+                    }
+                }
+                s
+            })
+            .collect()
     }
 }
 
@@ -448,7 +520,7 @@ impl Doc {
         let cut = |e: &Doc, like: Take| e.take(&(u.start..(u.end + e.len()).saturating_sub(self.len())), like);
         let mut old = self.clone();
         hit.iter().for_each(|i| old.enter(*i, 0));
-        let mut one = Spot { start: sec(u.start), end: sec(u.end), now: 0, takes: vec![cut(&old, Take::default())] };
+        let mut one = Spot { start: sec(u.start), end: sec(u.end), now: 0, takes: vec![cut(&old, Take::default())], exact: true };
         for &i in hit {
             let s = &self.spots[i];
             for (k, t) in s.takes.iter().enumerate().skip(1) {
@@ -470,6 +542,11 @@ impl Doc {
         self.spots.len() - 1
     }
 
+    /// 前の版が 1 つにまとめて残した記録を、直した所ごとに分ける。
+    pub fn split_spots(&mut self) {
+        self.spots = std::mem::take(&mut self.spots).into_iter().flat_map(|s| if s.exact { vec![s] } else { s.split() }).collect();
+    }
+
     /// バリアントの範囲を、実際に音が違う所まで狭める。
     pub fn tighten(&mut self) {
         for s in &mut self.spots {
@@ -478,17 +555,14 @@ impl Doc {
             if n != s.range().len() || rest.iter().any(|t| t.pcm.len() != n) {
                 continue;
             }
-            let differs = |i: &usize| rest.iter().any(|t| (0..2).any(|c| (t.pcm[*i][c] - old.pcm[*i][c]).abs() > 1e-5));
+            let differs = |i: &usize| rest.iter().any(|t| differ(&t.pcm[*i], &old.pcm[*i]));
             let (Some(a), Some(b)) = ((0..n).find(differs), (0..n).rev().find(differs)) else { continue };
             let (a, b) = (a.saturating_sub(BLEND), (b + 1 + BLEND).min(n));
             if n - (b - a) < SPILL / 2 {
                 continue;
             }
             let (x, y) = (sec(a), sec(b));
-            for t in &mut s.takes {
-                let lines = t.lines.iter().filter(|l| within(l, x, y)).map(|l| Line { text: l.text.clone(), start: l.start - x, end: l.end - x }).collect();
-                *t = Take { id: Take::default().id, lines, pcm: t.pcm[a..b].to_vec().into(), ..t.clone() };
-            }
+            s.takes.iter_mut().for_each(|t| *t = t.cut(&(a..b), x, y));
             let at = s.range().start;
             (s.start, s.end) = (sec(at + a), sec(at + b));
         }
@@ -565,7 +639,7 @@ impl Doc {
             let i = match hit[..] {
                 [] => {
                     let old = d.take(&u, Take::default());
-                    d.spots.push(Spot { start: sec(u.start), end: sec(u.end), now: 0, takes: vec![old] });
+                    d.spots.push(Spot { start: sec(u.start), end: sec(u.end), now: 0, takes: vec![old], exact: true });
                     d.spots.len() - 1
                 }
                 [i] if ranges[i] == u => i,
@@ -598,6 +672,10 @@ impl Doc {
 }
 
 /// 歌詞の行が、真ん中で数えて範囲に入るか。
+fn differ(a: &Frame, b: &Frame) -> bool {
+    (a[0] - b[0]).abs() > 1e-5 || (a[1] - b[1]).abs() > 1e-5
+}
+
 fn within(l: &Line, a: f32, b: f32) -> bool {
     let m = (l.start + l.end) / 2.0;
     m >= a && m < b
@@ -863,6 +941,44 @@ mod tests {
         assert_eq!((k.seconds(), k.render()[samples(1.5)][0]), (9.0, 0.0));
         // 1 つの区間と、その少し外までなら分けない
         assert_eq!(marks(&fixed(&d, 3.5..10.0, 0.1, true)), [(3.5, 10.0, 1, 2)]);
+    }
+
+    #[test]
+    fn 前の版の記録を直した所ごとに分ける() {
+        let d = Doc { sections: vec![], ..doc() };
+        let paint = |d: &Doc, r: std::ops::Range<f32>, v: f32| {
+            let r = samples(r.start)..samples(r.end);
+            d.replace(&r, &vec![[v; 2]; r.len()], 0.0)
+        };
+        // 1 か所目を直し、それを引き継いだまま 2 か所目を 2 通りに直した記録
+        let one = paint(&d, 1.0..2.0, 0.6);
+        let (two, three) = (paint(&one, 7.0..8.0, 0.7), paint(&one, 6.0..8.0, 0.8));
+        let all = samples(0.5)..samples(9.5);
+        let old = |v: &[&Doc], now: usize| {
+            let mut e = v[now].clone();
+            let takes = v.iter().enumerate().map(|(i, x)| x.take(&all, Take { fresh: i > now, ..Default::default() })).collect();
+            e.spots = vec![Spot { start: 0.5, end: 9.5, now, takes, exact: false }];
+            e
+        };
+        let mut e = old(&[&d, &one, &two, &three], 1);
+        e.split_spots();
+        e.tighten();
+        assert_eq!(e.spots.iter().map(|s| (s.now, s.takes.len())).collect::<Vec<_>>(), [(1, 2), (0, 3)]);
+        let near = |a: f32, b: f32| (a - b).abs() < 0.03;
+        assert!(near(e.spots[0].start, 1.0) && near(e.spots[0].end, 2.0) && near(e.spots[1].start, 6.0) && near(e.spots[1].end, 8.0), "{:?}", marks(&e));
+        assert!(!e.spots[0].takes[1].fresh && e.spots[1].takes[1].fresh);
+        assert_eq!((e.spots[0].takes[0].lines.len(), e.spots[1].takes[0].lines.len()), (1, 0));
+        let like = |a: &Doc, b: &Doc| a.len() == b.len() && a.render().iter().zip(b.render().iter()).all(|(a, b)| !differ(a, b));
+        assert!(like(&e, &one) && like(&e.choose(1, 1), &two) && like(&e.choose(1, 2), &three));
+        assert!(like(&e.choose(0, 0), &d) && like(&e.choose(1, 2).choose(0, 0), &paint(&d, 6.0..8.0, 0.8)));
+        // 元に戻してから別の所を直したものも分ける
+        let mut e = old(&[&d, &one, &paint(&d, 7.0..8.0, 0.7)], 0);
+        e.split_spots();
+        assert_eq!(e.spots.iter().map(|s| s.takes.len()).collect::<Vec<_>>(), [2, 2]);
+        // 1 度に離れた音を足しただけなら分けない
+        let mut e = old(&[&d, &two, &paint(&paint(&d, 1.0..2.0, 0.3), 7.0..8.0, 0.4)], 0);
+        e.split_spots();
+        assert_eq!(e.spots.len(), 1);
     }
 
     #[test]
