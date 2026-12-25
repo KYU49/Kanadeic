@@ -500,7 +500,8 @@ Scalar を使う	Use scalar	使用 Scalar	Scalar 사용
 GPU のメモリが足りません。曲を短くする、同時に作る数を減らす、他の GPU 利用アプリを閉じる、小さいモデルにする、のどれかを試してください。	Not enough GPU memory. Try a shorter song, fewer songs at once, closing other GPU apps, or a smaller model.	显存不足。请尝试缩短歌曲、减少同时生成数量、关闭其他占用 GPU 的程序或使用更小的模型。	GPU 메모리가 부족합니다. 곡을 짧게 하거나, 동시에 만드는 수를 줄이거나, GPU를 쓰는 다른 앱을 닫거나, 작은 모델로 바꿔 보세요.
 曲の設計図を考え中	Planning the song	正在规划歌曲	곡 설계도 구상 중
 出来栄えを採点中	Scoring	正在评分	결과 채점 중
-音を準備中	Preparing audio	正在准备音频	소리 준비 중
+モデルを読み込み、音を準備中	Loading the model and preparing audio	正在加载模型并准备音频	모델을 불러오고 소리 준비 중
+モデルを読み込み中	Loading the model	正在加载模型	모델 불러오는 중
 音を聴き取り中	Listening	正在聆听	소리 듣는 중
 歌詞の位置を調べ中	Finding lyric timing	正在分析歌词位置	가사 위치 조사 중
 うまく取り出せませんでした。別の seed や、別のモデルを試してください	Could not extract it well. Try another seed or model	提取失败，请尝试其他 seed 或模型	제대로 추출하지 못했습니다. 다른 seed나 다른 모델을 시도해 보세요

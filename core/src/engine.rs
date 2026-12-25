@@ -277,7 +277,7 @@ impl Engine {
     }
 
     pub fn lm(&self, reqs: &[Request], cancel: &AtomicBool) -> Result<Vec<Request>> {
-        self.set_stage("曲の設計図を考え中");
+        self.set_stage("モデルを読み込み中");
         let (_, b) = self.job("/lm", "application/json", &serde_json::to_vec(reqs)?, cancel)?;
         let out: Vec<Value> = serde_json::from_slice(&b)?;
         // エンジンは既定値と同じ項目を省いて返すので、元の要求へ上書きする
@@ -291,7 +291,10 @@ impl Engine {
         let mut text = self.text.lock().unwrap();
         if !text.as_mut().is_some_and(|t| t.model == path && t.alive()) {
             text.take();
+            let stage = self.progress().stage;
+            self.set_stage("モデルを読み込み中");
             *text = Some(TextServer::start(&config.dir, &path, &config.device, &self.http, cancel)?);
+            self.set_stage(&stage);
         }
         let r = text.as_ref().unwrap().chat(&self.http, system, user, temperature, seed, cancel);
         if r.is_err() {
@@ -332,7 +335,7 @@ impl Engine {
     }
 
     pub fn synth(&self, reqs: &[Request], src: Source, reference: Source, cancel: &AtomicBool) -> Result<Vec<Rendered>> {
-        self.set_stage("音を準備中");
+        self.set_stage("モデルを読み込み、音を準備中");
         let body = Self::form(&serde_json::to_value(reqs)?, &src, &reference)?;
         let (ct, b) = self.job("/synth", &format!("multipart/form-data; boundary={BOUNDARY}"), &body, cancel)?;
         let parts = split_multipart(&ct, &b)?;
@@ -464,6 +467,10 @@ fn parse_progress(line: &str) -> Option<Progress> {
     if let Some(r) = line.strip_prefix("[LM-Phase2] Step ") {
         return p("音の下書き中", r.split(',').next()?.parse().ok()?, 0);
     }
+    // モデルを読み終えると出る行
+    if line.starts_with("[LM-Generate] mode=") {
+        return p("曲の設計図を考え中", 0, 0);
+    }
     if let Some(r) = line.strip_prefix("[LM-Phase1] Step ") {
         return p("曲の設計図を考え中", r.split(',').next()?.parse().ok()?, 0);
     }
@@ -545,6 +552,7 @@ mod tests {
     fn 進み具合を読み取れる() {
         assert_eq!(parse_progress("[DiT] Step 3/8 t=0.900").unwrap(), Progress { stage: "音を描画中".into(), step: 3, total: 8 });
         assert_eq!(parse_progress("[LM-Phase2] Step 100, 1 active, 100 total codes, 50.0 tok/s").unwrap().step, 100);
+        assert_eq!(parse_progress("[LM-Generate] mode=full lyrics=yes").unwrap().stage, "曲の設計図を考え中");
         assert!(parse_progress("[GGUF] x").is_none());
     }
 
