@@ -116,6 +116,8 @@ pub struct Editor {
     spot: Option<(Point<Pixels>, usize)>,
     /// 開いている歌詞のメニュー(位置と、何行目か)
     words: Option<(Point<Pixels>, usize)>,
+    /// 開いている波形のメニュー(位置と、押した所)
+    here: Option<(Point<Pixels>, usize)>,
     /// 文字を直している歌詞の行(何行目か、直す前の文字)
     typing: Option<(usize, String, Entity<InputState>, Subscription)>,
     _subs: Vec<Subscription>,
@@ -208,6 +210,7 @@ impl Editor {
             menu: None,
             spot: None,
             words: None,
+            here: None,
             typing: None,
             _subs,
         };
@@ -304,6 +307,7 @@ impl Editor {
                         this.tool = None;
                         this.spot = None;
                         this.words = None;
+                        this.here = None;
                         this.typing = None;
                         this.note_sync = true;
                         let id = song.id.clone();
@@ -423,7 +427,7 @@ impl Editor {
 
     /// Esc。小窓、範囲の順に閉じ、どちらも無ければ一覧へ戻る。
     pub fn escape(&mut self, cx: &mut Context<Self>) {
-        if self.menu.take().is_none() && self.spot.take().is_none() && self.words.take().is_none() && self.tool.take().is_none() {
+        if self.menu.take().is_none() && self.spot.take().is_none() && self.words.take().is_none() && self.here.take().is_none() && self.tool.take().is_none() {
             if self.sel.is_none() {
                 return cx.emit(EditorEvent::Leave);
             }
@@ -572,6 +576,22 @@ impl Editor {
         self.studio.update(cx, |s, cx| {
             s.player.seek(at);
             s.player.play();
+            cx.notify();
+        });
+    }
+
+    /// 選んだ範囲を頭から再生する。
+    fn play_sel(&mut self, cx: &mut Context<Self>) {
+        let Some(r) = self.sel.clone() else { return };
+        self.hold(cx);
+        let repeat = self.repeat;
+        self.studio.update(cx, |s, cx| {
+            if repeat {
+                s.player.seek(r.start);
+                s.player.play();
+            } else {
+                s.player.play_range(r.start, r.end);
+            }
             cx.notify();
         });
     }
@@ -775,9 +795,15 @@ impl Editor {
     }
 
     pub fn paste(&mut self, cx: &mut Context<Self>) {
-        let Some(c) = self.clip.clone() else { return };
         let sel = self.sel.clone();
-        let at = sel.as_ref().map_or_else(|| self.studio.read(cx).player.position(), |r| r.start).min(self.len());
+        let at = sel.as_ref().map_or_else(|| self.studio.read(cx).player.position(), |r| r.start);
+        self.paste_at(at, sel, cx);
+    }
+
+    /// at に貼り付ける。sel があれば、そこと置き換える。
+    fn paste_at(&mut self, at: usize, sel: Option<Range>, cx: &mut Context<Self>) {
+        let Some(c) = self.clip.clone() else { return };
+        let at = at.min(self.len());
         let n = c.len();
         self.edit(
             Some(Some(at..at + n)),
@@ -792,6 +818,25 @@ impl Editor {
     pub fn delete(&mut self, cx: &mut Context<Self>) {
         if let Some(r) = self.need(cx) {
             self.edit(Some(None), move |d| d.delete(&r), cx);
+        }
+    }
+
+    fn crop(&mut self, cx: &mut Context<Self>) {
+        if let Some(r) = self.need(cx) {
+            self.edit(Some(None), move |d| d.crop(&r), cx);
+        }
+    }
+
+    fn mute(&mut self, cx: &mut Context<Self>) {
+        if let Some(r) = self.need(cx) {
+            self.edit(None, move |d| d.silence(&r), cx);
+        }
+    }
+
+    fn part_song(&mut self, cx: &mut Context<Self>) {
+        if let (Some(r), Some(o)) = (self.need(cx), &self.open) {
+            let t = format!("{} {}-{}", o.song.title, ui::clock(secs(r.start)), ui::clock(secs(r.end)));
+            self.to_songs(vec![(r, t)], cx);
         }
     }
 
@@ -893,7 +938,10 @@ impl Editor {
     }
 
     fn split(&mut self, cx: &mut Context<Self>) {
-        let at = self.studio.read(cx).player.position();
+        self.split_at(self.studio.read(cx).player.position(), cx);
+    }
+
+    fn split_at(&mut self, at: usize, cx: &mut Context<Self>) {
         let n = self.len();
         let Some(o) = &self.open else { return };
         if at < RATE as usize / 10 || at + RATE as usize / 10 > n {
@@ -1103,7 +1151,7 @@ impl Editor {
             .overflow_hidden()
             .bg(theme::desk())
             .child(row(20.).children(ticks))
-            .when(!o.hist.now.sections.is_empty() || !spots.is_empty(), |d| d.child(row(24.).children(sections).children(loose)))
+            .when(!o.hist.now.sections.is_empty() || !spots.is_empty(), |d| d.child(row(24.).children(sections).children(loose).on_mouse_down(MouseButton::Right, self.on_here(cx))))
             .child(
                 div()
                     .id("wave")
@@ -1150,6 +1198,8 @@ impl Editor {
                         .size_full(),
                     )
                     .children(self.render_working(o, cx))
+                    .children(self.here.filter(|h| !self.inside(h.1)).map(|h| div().absolute().top_0().h_full().w(px(1.)).left(relative(self.frac(h.1 as f64))).bg(theme::ink())))
+                    .on_mouse_down(MouseButton::Right, self.on_here(cx))
                     .on_mouse_down(MouseButton::Left, cx.listener(|this, e: &MouseDownEvent, _, cx| this.mouse_down(e, cx)))
                     .on_scroll(cx.listener(|this, e: &ScrollEvent, _, cx| this.wheel(e, cx))),
             )
@@ -1230,16 +1280,8 @@ impl Editor {
             }))
             .child(b("paste", "clipboard-paste", "貼り付ける (Ctrl+V)", self.clip.is_some(), Self::paste))
             .child(b("remove", "trash", "範囲を削って詰める (Delete)", has, Self::delete))
-            .child(b("crop", "crop", "選んだ範囲だけ残す", has, |s, cx| {
-                if let Some(r) = s.need(cx) {
-                    s.edit(Some(None), move |d| d.crop(&r), cx);
-                }
-            }))
-            .child(b("mute", "volume-x", "範囲を無音にする", has, |s, cx| {
-                if let Some(r) = s.need(cx) {
-                    s.edit(None, move |d| d.silence(&r), cx);
-                }
-            }))
+            .child(b("crop", "crop", "選んだ範囲だけ残す", has, Self::crop))
+            .child(b("mute", "volume-x", "範囲を無音にする", has, Self::mute))
             .child(b("reverse", "rewind", "範囲を逆再生にする", has, |s, cx| {
                 if let Some(r) = s.need(cx) {
                     s.edit(None, move |d| d.reverse(&r), cx);
@@ -1253,12 +1295,7 @@ impl Editor {
             .child(t(Tool::Silence, "t-silence", "無音を足す"))
             .child(gap())
             .child(b("split", "split", "今の位置で 2 曲に分ける", true, Self::split))
-            .child(b("clip-song", "file-music", "選んだ範囲を新しい曲にする", has, |s, cx| {
-                if let (Some(r), Some(o)) = (s.need(cx), &s.open) {
-                    let t = format!("{} {}-{}", o.song.title, ui::clock(secs(r.start)), ui::clock(secs(r.end)));
-                    s.to_songs(vec![(r, t)], cx);
-                }
-            }))
+            .child(b("clip-song", "file-music", "選んだ範囲を新しい曲にする", has, Self::part_song))
             .child(div().flex_1())
             .child(b("zoom-out", "zoom-out", "縮める", true, |s, cx| s.zoom_center(1.6, cx)))
             .child(b("zoom-in", "zoom-in", "広げる", true, |s, cx| s.zoom_center(0.625, cx)))
@@ -1386,13 +1423,82 @@ impl Editor {
                 }))
         });
         let list = ui::popup().w(px(340.)).flex().flex_col().gap(px(2.)).children(items);
-        Some(ui::menu_at(
+        Some(self.float(at, list, cx))
+    }
+
+    /// 押した位置に出す小窓。外を押すと閉じる。
+    fn float(&self, at: Point<Pixels>, list: Div, cx: &Context<Self>) -> AnyElement {
+        ui::menu_at(
             at,
             list.on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, _, cx| {
-                this.spot = None;
+                (this.spot, this.words, this.here) = (None, None, None);
                 cx.notify();
             })),
-        ))
+        )
+    }
+
+    /// 選んだ範囲の中か。
+    fn inside(&self, at: usize) -> bool {
+        self.sel.as_ref().is_some_and(|r| r.contains(&at))
+    }
+
+    /// 波形の右クリック。
+    fn on_here(&self, cx: &Context<Self>) -> impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static {
+        cx.listener(|this, e: &MouseDownEvent, _, cx| {
+            cx.stop_propagation();
+            this.here = Some((e.position, this.at(e.position.x)));
+            cx.notify();
+        })
+    }
+
+    /// 選んだ範囲の中なら範囲への操作、外なら押した所への操作を出す。
+    fn render_here(&self, o: &Open, cx: &Context<Self>) -> Option<AnyElement> {
+        let (pos, at) = self.here?;
+        let item = |id: &'static str, icon: &str, label: &str, f: Box<dyn Fn(&mut Self, &mut Context<Self>)>| {
+            ui::menu_item(id, icon, label).on_click(cx.listener(move |this, _, _, cx| {
+                this.here = None;
+                f(this, cx);
+                cx.notify();
+            }))
+        };
+        let gap = || div().h(px(1.)).my(px(4.)).bg(theme::line());
+        let (d, clip) = (&o.hist.now, self.clip.is_some());
+        let list = ui::popup().w(px(270.));
+        let list = if self.inside(at) {
+            let rework = if o.song.is_instrumental() { "この範囲を作り直す" } else { "歌詞を変えて作り直す" };
+            list.child(item("here-play", "play", "選んだ範囲を再生", Box::new(Self::play_sel)))
+                .child(item("here-rework", "refresh-cw", rework, Box::new(|_, cx| cx.emit(EditorEvent::Rework))))
+                .child(gap())
+                .child(item("here-cut", "scissors", "切り取る (Ctrl+X)", Box::new(Self::cut)))
+                .child(item("here-copy", "copy", "コピー (Ctrl+C)", Box::new(|this, cx| {
+                    this.copy(cx);
+                })))
+                .when(clip, |l| l.child(item("here-paste", "clipboard-paste", "貼り付ける (Ctrl+V)", Box::new(Self::paste))))
+                .child(item("here-remove", "trash", "範囲を削って詰める (Delete)", Box::new(Self::delete)))
+                .child(item("here-crop", "crop", "選んだ範囲だけ残す", Box::new(Self::crop)))
+                .child(item("here-mute", "volume-x", "範囲を無音にする", Box::new(Self::mute)))
+                .child(item("here-song", "file-music", "選んだ範囲を新しい曲にする", Box::new(Self::part_song)))
+                .child(gap())
+                .child(item("here-none", "x", "選択をやめる", Box::new(|this, cx| this.select(None, cx))))
+        } else {
+            let t = secs(at);
+            let pick = |id: &'static str, icon: &str, name: &str, a: f32, b: f32| {
+                let r = samples(a)..samples(b).min(d.len());
+                item(id, icon, &trf("「{}」を選ぶ", &[name]), Box::new(move |this, cx| this.select(Some(r.clone()), cx)))
+            };
+            list.child(item("here-from", "play", "ここから再生", Box::new(move |this, cx| this.play_from(at, cx))))
+                .child(gap())
+                .children(d.sections.iter().find(|s| s.start <= t && t < s.end).map(|s| pick("here-section", "tag", &tr(section_name(&s.name)), s.start, s.end)))
+                .children(d.lines.iter().find(|l| l.sung() && l.start <= t && t < l.end).map(|l| pick("here-line", "text-cursor", &l.text, l.start, l.end)))
+                .children(self.sel.clone().map(|s| {
+                    item("here-more", "unfold-horizontal", "選んだ範囲をここまで広げる", Box::new(move |this, cx| this.select(Some(s.start.min(at)..s.end.max(at)), cx)))
+                }))
+                .child(item("here-all", "maximize", "全部選ぶ (Ctrl+A)", Box::new(Self::select_all)))
+                .child(gap())
+                .when(clip, |l| l.child(item("here-insert", "clipboard-paste", "ここに貼り付ける", Box::new(move |this, cx| this.paste_at(at, None, cx)))))
+                .child(item("here-split", "split", "ここで 2 曲に分ける", Box::new(move |this, cx| this.split_at(at, cx))))
+        };
+        Some(self.float(pos, list, cx))
     }
 
     /// 歌詞の行の右クリック。
@@ -1436,13 +1542,7 @@ impl Editor {
                     }))
             })
             .child(item("words-type", "pencil", "表示の文字だけ直す", |this, _, i, window, cx| this.begin_typing(i, window, cx)));
-        Some(ui::menu_at(
-            at,
-            list.on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, _, cx| {
-                this.words = None;
-                cx.notify();
-            })),
-        ))
+        Some(self.float(at, list, cx))
     }
 
     /// 直している範囲に重ねる、回る印と進み具合。
@@ -1692,5 +1792,6 @@ impl Render for Editor {
             .children(menu)
             .children(self.render_spot(o, cx))
             .children(self.render_words(o, cx))
+            .children(self.render_here(o, cx))
     }
 }

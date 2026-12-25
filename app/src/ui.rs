@@ -225,7 +225,7 @@ pub fn menu_item(id: impl Into<ElementId>, name: &str, label: &str) -> Stateful<
         .cursor_pointer()
         .hover(|s| s.bg(theme::hover()))
         .child(icon(name, theme::muted()))
-        .child(tr(label))
+        .child(div().min_w_0().truncate().child(tr(label)))
 }
 
 /// 押した位置のすぐ下に開くメニュー。

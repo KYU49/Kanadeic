@@ -631,3 +631,9 @@ BPM などを LM に任せる	Let the LM choose BPM etc.	由 LM 决定 BPM 等	B
 選んだ範囲をここまで広げる	Extend the selection to here	将选区扩展到这里	선택 범위를 여기까지 확장
 歌詞を変えて作り直す	Change the lyrics and redo	修改歌词并重做	가사를 바꿔 다시 만들기
 表示の文字だけ直す	Fix the displayed text only	仅修改显示的文字	표시된 글자만 고치기
+選んだ範囲を再生	Play the selection	播放选区	선택 범위 재생
+この範囲を作り直す	Redo this range	重做此范围	이 범위 다시 만들기
+「{}」を選ぶ	Select "{}"	选择“{}”	“{}” 선택
+全部選ぶ (Ctrl+A)	Select all (Ctrl+A)	全选 (Ctrl+A)	전체 선택 (Ctrl+A)
+ここに貼り付ける	Paste here	粘贴到这里	여기에 붙여넣기
+ここで 2 曲に分ける	Split into two songs here	在此处分成两首	여기서 두 곡으로 나누기
