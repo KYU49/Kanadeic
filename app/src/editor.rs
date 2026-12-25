@@ -101,6 +101,8 @@ pub struct Editor {
     view: (f64, f64),
     sel: Option<Range>,
     drag: Option<Drag>,
+    /// 押した所と、そのときの選択。ほとんど動かさずに離したら、クリックとして元に戻す
+    grab: (Pixels, Option<Range>),
     clip: Option<Doc>,
     repeat: bool,
     busy: bool,
@@ -205,6 +207,7 @@ impl Editor {
             view: (0., 1.),
             sel: None,
             drag: None,
+            grab: (px(0.), None),
             clip: None,
             repeat: false,
             busy: false,
@@ -608,9 +611,6 @@ impl Editor {
     }
 
     fn play_from(&mut self, at: usize, cx: &mut Context<Self>) {
-        if self.repeat && self.sel.as_ref().is_some_and(|r| !r.contains(&at)) {
-            self.select(None, cx);
-        }
         self.hold(cx);
         self.studio.update(cx, |s, cx| {
             s.player.seek(at);
@@ -620,7 +620,7 @@ impl Editor {
     }
 
     /// 選んだ範囲を頭から再生する。
-    fn play_sel(&mut self, cx: &mut Context<Self>) {
+    pub fn play_sel(&mut self, cx: &mut Context<Self>) {
         let Some(r) = self.sel.clone() else { return };
         self.hold(cx);
         let repeat = self.repeat;
@@ -678,17 +678,8 @@ impl Editor {
     /// 選んでいればそこだけ、いなければ今の位置から再生する。
     pub fn play(&mut self, cx: &mut Context<Self>) {
         self.hold(cx);
-        let (sel, repeat) = (self.sel.clone(), self.repeat);
         self.studio.update(cx, |s, cx| {
-            match sel {
-                _ if s.player.playing() => s.player.pause(),
-                Some(r) if repeat => {
-                    s.player.seek(r.start);
-                    s.player.play();
-                }
-                Some(r) => s.player.play_range(r.start, r.end),
-                None => s.player.play(),
-            }
+            s.player.toggle();
             cx.notify();
         });
     }
@@ -837,9 +828,19 @@ impl Editor {
     }
 
     pub fn paste(&mut self, cx: &mut Context<Self>) {
-        let sel = self.sel.clone();
-        let at = sel.as_ref().map_or_else(|| self.studio.read(cx).player.position(), |r| r.start);
-        self.paste_at(at, sel, cx);
+        self.paste_at(self.cursor(cx), None, cx);
+    }
+
+    /// 選んだ範囲と置き換える。
+    fn paste_over(&mut self, cx: &mut Context<Self>) {
+        if let Some(r) = self.sel.clone() {
+            self.paste_at(r.start, Some(r), cx);
+        }
+    }
+
+    /// 開いている曲の再生位置。
+    fn cursor(&self, cx: &App) -> usize {
+        if self.mine(cx) { self.studio.read(cx).player.position() } else { 0 }
     }
 
     /// at に貼り付ける。sel があれば、そこと置き換える。
@@ -987,7 +988,7 @@ impl Editor {
     }
 
     fn split(&mut self, cx: &mut Context<Self>) {
-        self.split_at(self.studio.read(cx).player.position(), cx);
+        self.split_at(self.cursor(cx), cx);
     }
 
     fn split_at(&mut self, at: usize, cx: &mut Context<Self>) {
@@ -1020,7 +1021,7 @@ impl Editor {
             }
             Tool::Silence => {
                 let n = samples(v("silence"));
-                let at = self.sel.as_ref().map_or_else(|| self.studio.read(cx).player.position(), |r| r.start).min(self.len());
+                let at = self.cursor(cx).min(self.len());
                 self.edit(Some(Some(at..at + n)), move |d| d.insert_silence(at, n), cx)
             }
         }
@@ -1042,11 +1043,21 @@ impl Editor {
             return self.select(Some(r), cx);
         }
         let near = (self.view.1 - self.view.0) / f64::from(f32::from(self.wave.get().size.width).max(1.)) * 6.;
-        self.drag = Some(match &self.sel {
+        let drag = match &self.sel {
             Some(r) if (r.start as f64 - at as f64).abs() < near => Drag::Edge(r.end, r.start as isize - at as isize),
             Some(r) if (r.end as f64 - at as f64).abs() < near => Drag::Edge(r.start, r.end as isize - at as isize),
             _ => Drag::Select(at),
-        });
+        };
+        self.grip(drag, e.position.x);
+    }
+
+    fn grip(&mut self, drag: Drag, x: Pixels) {
+        (self.drag, self.grab) = (Some(drag), (x, self.sel.clone()));
+    }
+
+    /// 押した所からほとんど動いていないか。
+    fn still(&self, x: Pixels) -> bool {
+        (x - self.grab.0).abs() <= px(3.)
     }
 
     /// 選んだ範囲の両端に付ける、掴んで動かすつまみ。範囲が狭くても重ならないよう、外側に置く。
@@ -1093,7 +1104,7 @@ impl Editor {
                             MouseButton::Left,
                             cx.listener(move |this, e: &MouseDownEvent, _, cx| {
                                 cx.stop_propagation();
-                                this.drag = Some(Drag::Edge(keep, at as isize - this.at(e.position.x) as isize));
+                                this.grip(Drag::Edge(keep, at as isize - this.at(e.position.x) as isize), e.position.x);
                             }),
                         )
                 })
@@ -1110,7 +1121,7 @@ impl Editor {
             Some(Drag::Select(a) | Drag::Edge(a, _)) => {
                 let off = if let Some(Drag::Edge(_, off)) = self.drag { off } else { 0 };
                 let b = self.at(e.position.x).saturating_add_signed(off).min(self.len());
-                self.sel = (a != b).then(|| a.min(b)..a.max(b));
+                self.sel = if self.still(e.position.x) { self.grab.1.clone() } else { (a != b).then(|| a.min(b)..a.max(b)) };
                 cx.notify();
             }
             None => {}
@@ -1119,17 +1130,15 @@ impl Editor {
 
     fn mouse_up(&mut self, e: &MouseUpEvent, cx: &mut Context<Self>) {
         match self.drag.take() {
+            // クリックは再生位置を動かすだけで、選択は変えない
+            Some(Drag::Select(_) | Drag::Edge(..)) if self.still(e.position.x) => {
+                self.sel = self.grab.1.take();
+                self.hold(cx);
+                self.seek(self.at(e.position.x), cx);
+            }
             Some(Drag::Select(a)) => {
                 let b = self.at(e.position.x);
-                let few = (self.view.1 - self.view.0) / f64::from(f32::from(self.wave.get().size.width).max(1.)) * 3.;
-                if (a as f64 - b as f64).abs() <= few {
-                    // ほとんど動かしていなければ、クリックとみなす
-                    self.select(None, cx);
-                    self.hold(cx);
-                    self.seek(a, cx);
-                } else {
-                    self.select(Some(a.min(b)..a.max(b)), cx);
-                }
+                self.select(Some(a.min(b)..a.max(b)), cx);
             }
             Some(Drag::Edge(..)) => {
                 let r = self.sel.clone();
@@ -1607,7 +1616,7 @@ impl Editor {
                 .child(item("here-copy", "copy", "コピー (Ctrl+C)", Box::new(|this, cx| {
                     this.copy(cx);
                 })))
-                .when(clip, |l| l.child(item("here-paste", "clipboard-paste", "貼り付ける (Ctrl+V)", Box::new(Self::paste))))
+                .when(clip, |l| l.child(item("here-paste", "clipboard-paste", "貼り付けて置き換える", Box::new(Self::paste_over))))
                 .child(item("here-remove", "trash", "範囲を削って詰める (Delete)", Box::new(Self::delete)))
                 .child(item("here-crop", "crop", "選んだ範囲だけ残す", Box::new(Self::crop)))
                 .child(item("here-mute", "volume-x", "範囲を無音にする", Box::new(Self::mute)))
@@ -1830,7 +1839,10 @@ impl Editor {
                     .font_weight(FontWeight::BOLD),
             )
             .child(ui::hint(ui::clock1(o.hist.now.seconds())))
-            .when_some(sel, |d, s| d.child(div().px(px(8.)).py(px(2.)).rounded(px(4.)).bg(theme::picked()).text_size(px(12.5)).text_color(theme::accent()).child(s)))
+            .when_some(sel, |d, s| {
+                let clear = ui::tinted_button("unselect", "x", theme::accent(), "選択をやめる").size(px(22.)).on_click(cx.listener(|this, _, _, cx| this.select(None, cx)));
+                d.child(div().flex().flex_none().items_center().gap(px(2.)).pl(px(8.)).pr(px(2.)).rounded(px(4.)).bg(theme::picked()).text_size(px(12.5)).text_color(theme::accent()).child(s).child(clear))
+            })
             .when(self.busy, |d| d.child(ui::hint(tr("計算中…"))))
             .child(div().flex_1())
             .child(ui::icon_button("ref", "music", "参考にする音に加える").on_click(cx.listener(move |_, _, _, cx| cx.emit(EditorEvent::Reference(a.clone())))))
@@ -1845,6 +1857,9 @@ impl Editor {
                 this.hold(cx);
                 this.seek_edge(false, cx);
             })))
+            .child(
+                ui::enabled(ui::icon_button("play-sel", "square-play", "選んだ範囲を再生 (Shift+Space)"), self.sel.is_some()).on_click(cx.listener(|this, _, _, cx| this.play_sel(cx))),
+            )
             .child(ui::play_button("play-top", 36., playing).on_click(cx.listener(|this, _, _, cx| this.play(cx))))
     }
 

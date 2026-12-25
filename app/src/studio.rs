@@ -206,6 +206,7 @@ pub struct Studio {
     dl_cancel: Arc<AtomicBool>,
     dl_seen: (usize, u64),
     was_busy: bool,
+    was_playing: bool,
     cancel: Arc<AtomicBool>,
     tx: Sender<(Work, EngineConfig, Library)>,
     back: Sender<Msg>,
@@ -258,6 +259,7 @@ impl Studio {
             dl_cancel: Default::default(),
             dl_seen: (0, 0),
             was_busy: false,
+            was_playing: false,
             cancel,
             tx,
             back,
@@ -471,6 +473,10 @@ impl Studio {
         let busy = self.jobs.iter().any(|j| j.running) || self.trainer.status().running;
         dirty |= busy || self.was_busy || !self.preps.is_empty();
         self.was_busy = busy;
+        // 範囲の終わりで止まったときも、再生ボタンの絵を戻す
+        let playing = self.player.playing();
+        dirty |= playing != self.was_playing;
+        self.was_playing = playing;
         if self.toast.as_ref().is_some_and(|t| t.until < Instant::now()) {
             self.toast = None;
             dirty = true;

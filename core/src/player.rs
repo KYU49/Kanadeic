@@ -72,13 +72,15 @@ impl Player {
         self.with(|s| {
             if keep {
                 s.pos = s.pos.min(pcm.len() as f64);
+                // 範囲だけの再生中にバリアントを替えても、範囲の終わりで止まる
+                s.stop_at = s.stop_at.filter(|e| *e <= pcm.len());
             } else {
                 s.pos = 0.0;
                 s.playing = false;
                 s.repeat = None;
+                s.stop_at = None;
                 s.env = 0.0;
             }
-            s.stop_at = None;
             s.finished = false;
             s.pcm = pcm;
         });

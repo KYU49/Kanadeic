@@ -134,6 +134,7 @@ impl Shell {
         let ctrl = k.modifiers.secondary(cx);
         let ed = self.editor.clone();
         match (ctrl, k.key.as_str()) {
+            (false, "space") if open && k.modifiers.shift => ed.update(cx, |e, cx| e.play_sel(cx)),
             (false, "space") if open => ed.update(cx, |e, cx| e.play(cx)),
             (false, "space") => self.studio.update(cx, |s, cx| {
                 s.player.toggle();
