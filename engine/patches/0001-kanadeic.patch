@@ -786,111 +786,8 @@ index 8f6e616..96eb3b2 100644
          int   code = (int) floorf((float) (L - 1) * (t + 1.0f) / 2.0f + 0.5f);
          if (code < 0) {
              code = 0;
-diff --git a/src/gguf-weights.h b/src/gguf-weights.h
-index 6adc2b0..07c62c9 100644
---- a/src/gguf-weights.h
-+++ b/src/gguf-weights.h
-@@ -156,11 +156,48 @@ static bool gf_load(GGUFModel * gf, const char * path) {
- // Load a tensor from GGUF into the weight context.
- // Returns ggml_tensor (not yet backed by memory; call wctx_alloc after all loads).
- // Tensor shapes are already in ggml order (ne[0]=innermost).
-+// Kanadeic: stock Qwen3 GGUFs use llama.cpp tensor names. Map the HF style
-+// name to them when the file does not carry the original.
-+static std::string gf_alias(const GGUFModel & gf, const std::string & name) {
-+    if (gguf_find_tensor(gf.gguf, name.c_str()) >= 0) {
-+        return name;
-+    }
-+    std::string s = name;
-+    if (s == "model.embed_tokens.weight") {
-+        s = "token_embd.weight";
-+    } else if (s == "model.norm.weight") {
-+        s = "output_norm.weight";
-+    } else {
-+        static const char * const M[][2] = {
-+            { "model.layers.",            "blk."         },
-+            { "post_attention_layernorm", "ffn_norm"     },
-+            { "input_layernorm",          "attn_norm"    },
-+            { "self_attn.q_proj",         "attn_q"       },
-+            { "self_attn.k_proj",         "attn_k"       },
-+            { "self_attn.v_proj",         "attn_v"       },
-+            { "self_attn.o_proj",         "attn_output"  },
-+            { "self_attn.q_norm",         "attn_q_norm"  },
-+            { "self_attn.k_norm",         "attn_k_norm"  },
-+            { "mlp.gate_proj",            "ffn_gate"     },
-+            { "mlp.up_proj",              "ffn_up"       },
-+            { "mlp.down_proj",            "ffn_down"     },
-+        };
-+        for (auto & m : M) {
-+            size_t at = s.find(m[0]);
-+            if (at != std::string::npos) {
-+                s.replace(at, strlen(m[0]), m[1]);
-+            }
-+        }
-+    }
-+    return gguf_find_tensor(gf.gguf, s.c_str()) >= 0 ? s : name;
-+}
-+
- static struct ggml_tensor * gf_load_tensor(WeightCtx *         wctx,
-                                            const GGUFModel &   gf,
--                                           const std::string & name,
-+                                           const std::string & want,
-                                            const int64_t *     shape_override  = nullptr,
-                                            int                 n_dims_override = 0) {
-+    const std::string name = gf_alias(gf, want);
-     int64_t idx = gguf_find_tensor(gf.gguf, name.c_str());
-     if (idx < 0) {
-         fprintf(stderr, "[GGUF] FATAL: tensor '%s' not found\n", name.c_str());
-@@ -211,7 +248,8 @@ static struct ggml_tensor * gf_try_load_tensor(WeightCtx * wctx, const GGUFModel
- 
- // Load tensor, converting to F32 at load time (eliminates runtime cast nodes).
- // Best for small tensors: norms [H], QK-norms [D], scale_shift_table [H,6], biases.
--static struct ggml_tensor * gf_load_tensor_f32(WeightCtx * wctx, const GGUFModel & gf, const std::string & name) {
-+static struct ggml_tensor * gf_load_tensor_f32(WeightCtx * wctx, const GGUFModel & gf, const std::string & want) {
-+    const std::string name = gf_alias(gf, want);
-     int64_t idx = gguf_find_tensor(gf.gguf, name.c_str());
-     if (idx < 0) {
-         fprintf(stderr, "[GGUF] FATAL: tensor '%s' not found\n", name.c_str());
-@@ -280,9 +318,10 @@ static const void * gf_get_data(const GGUFModel & gf, const char * name) {
- // The fused tensor data is q rows || k rows || v rows (contiguous).
- static struct ggml_tensor * gf_load_qkv_fused(WeightCtx *         wctx,
-                                               const GGUFModel &   gf,
--                                              const std::string & q_name,
--                                              const std::string & k_name,
--                                              const std::string & v_name) {
-+                                              const std::string & q_want,
-+                                              const std::string & k_want,
-+                                              const std::string & v_want) {
-+    const std::string q_name = gf_alias(gf, q_want), k_name = gf_alias(gf, k_want), v_name = gf_alias(gf, v_want);
-     struct ggml_tensor * q_src = ggml_get_tensor(gf.meta, q_name.c_str());
-     struct ggml_tensor * k_src = ggml_get_tensor(gf.meta, k_name.c_str());
-     struct ggml_tensor * v_src = ggml_get_tensor(gf.meta, v_name.c_str());
-@@ -323,8 +362,9 @@ static struct ggml_tensor * gf_load_qkv_fused(WeightCtx *         wctx,
- // Returns NULL if types differ.
- static struct ggml_tensor * gf_load_pair_fused(WeightCtx *         wctx,
-                                                const GGUFModel &   gf,
--                                               const std::string & a_name,
--                                               const std::string & b_name) {
-+                                               const std::string & a_want,
-+                                               const std::string & b_want) {
-+    const std::string    a_name = gf_alias(gf, a_want), b_name = gf_alias(gf, b_want);
-     struct ggml_tensor * a_src = ggml_get_tensor(gf.meta, a_name.c_str());
-     struct ggml_tensor * b_src = ggml_get_tensor(gf.meta, b_name.c_str());
-     if (!a_src || !b_src) {
-diff --git a/src/model-registry.h b/src/model-registry.h
-index d928c75..e48a410 100644
---- a/src/model-registry.h
-+++ b/src/model-registry.h
-@@ -84,7 +84,7 @@ static std::string registry_classify_gguf(const char * path) {
-     gguf_free(ctx);
- 
-     // map GGUF architecture string to bucket name
--    if (arch == "acestep-lm") {
-+    if (arch == "acestep-lm" || arch == "qwen3") {
-         return "LM";
-     }
-     if (arch == "acestep-dit") {
 diff --git a/src/pipeline-lm.cpp b/src/pipeline-lm.cpp
-index b73695f..a264966 100644
+index b73695f..538fdfc 100644
 --- a/src/pipeline-lm.cpp
 +++ b/src/pipeline-lm.cpp
 @@ -720,7 +720,7 @@ int ace_lm_generate(AceLm *            ctx,
@@ -912,85 +809,12 @@ index b73695f..a264966 100644
                  if (!ace.vocal_language.empty() && ace.vocal_language != "unknown") {
                      fsm.force_field(*bpe, MetadataFSM::LANGUAGE_VALUE, ace.vocal_language);
                  }
-@@ -943,6 +946,201 @@ int ace_lm_generate(AceLm *            ctx,
+@@ -943,6 +946,128 @@ int ace_lm_generate(AceLm *            ctx,
      return 0;
  }
  
 +// Kanadeic: PMI / top-k recall of the conditions given audio codes.
 +// Matches acestep/core/scoring/lm_score.py.
-+int ace_lm_chat(AceLm * ctx, const AceRequest & r, std::string * json, bool (*cancel)(void *), void * cancel_data) {
-+    Qwen3LM * m = store_require_lm(ctx->store, ctx->lm_key);
-+    if (!m) {
-+        return -1;
-+    }
-+    ModelHandle    guard(ctx->store, m);
-+    BPETokenizer * bpe = store_bpe(ctx->store, ctx->params.model_path);
-+    if (!bpe) {
-+        return -1;
-+    }
-+    std::vector<int> ids;
-+    auto             add = [&](const std::string & t) {
-+        auto a = bpe_encode(bpe, t, false);
-+        ids.insert(ids.end(), a.begin(), a.end());
-+    };
-+    ids.push_back(TOKEN_IM_START);
-+    add("system\n" + r.caption);
-+    ids.push_back(TOKEN_IM_END);
-+    add("\n");
-+    ids.push_back(TOKEN_IM_START);
-+    add("user\n" + r.lyrics);
-+    ids.push_back(TOKEN_IM_END);
-+    add("\n");
-+    ids.push_back(TOKEN_IM_START);
-+    add("assistant\n");
-+    // Empty think block: answer right away
-+    ids.push_back(TOKEN_THINK);
-+    add("\n\n");
-+    ids.push_back(TOKEN_THINK_END);
-+    add("\n\n");
-+
-+    const int V     = m->cfg.vocab_size;
-+    const int limit = (std::min)(1536, m->cfg.max_seq_len - (int) ids.size() - 1);
-+    if (limit < 16) {
-+        fprintf(stderr, "[LM-Chat] text too long for the context\n");
-+        return -1;
-+    }
-+    std::vector<float> lg(V);
-+    std::vector<int>   out;
-+    std::mt19937       rng((uint32_t) (r.lm_seed >= 0 ? r.lm_seed : 0));
-+    qw3lm_reset_kv(m, 0);
-+    qw3lm_forward(m, ids.data(), (int) ids.size(), 0, lg.data());
-+    bool stop = false;
-+    while ((int) out.size() < limit && !stop) {
-+        int t = sample_top_k_p(lg.data(), V, r.lm_temperature, r.lm_top_p, r.lm_top_k, rng);
-+        if (t == TOKEN_IM_END || t == TOKEN_IM_START || t == 151643) {
-+            break;
-+        }
-+        out.push_back(t);
-+        qw3lm_forward(m, &t, 1, 0, lg.data());
-+        stop = cancel && cancel(cancel_data);
-+    }
-+    qw3lm_reset_kv(m, 0);
-+    if (stop) {
-+        return -1;
-+    }
-+    std::string j = "{\"text\":\"";
-+    for (unsigned char c : bpe_decode(*bpe, out)) {
-+        if (c == '"' || c == '\\') {
-+            j += '\\';
-+            j += (char) c;
-+        } else if (c < 0x20) {
-+            char b[8];
-+            snprintf(b, sizeof(b), "\\u%04x", c);
-+            j += b;
-+        } else {
-+            j += (char) c;
-+        }
-+    }
-+    *json = j + "\"}";
-+    return 0;
-+}
-+
 +int ace_lm_score(AceLm * ctx, const AceRequest & r, std::string * json, bool (*cancel)(void *), void * cancel_data) {
 +    std::vector<int> codes;
 +    for (const char * c = r.audio_codes.c_str(); *c;) {
@@ -1115,17 +939,13 @@ index b73695f..a264966 100644
      if (!ctx) {
          return;
 diff --git a/src/pipeline-lm.h b/src/pipeline-lm.h
-index 12a0516..6d8c49c 100644
+index 12a0516..079296a 100644
 --- a/src/pipeline-lm.h
 +++ b/src/pipeline-lm.h
-@@ -56,3 +56,11 @@ void ace_lm_free(AceLm * ctx);
+@@ -56,3 +56,7 @@ void ace_lm_free(AceLm * ctx);
  // same LM instance when their params are propagated consistently.
  struct ModelKey;
  const ModelKey * ace_lm_lm_key(const AceLm * ctx);
-+
-+// Kanadeic: plain chat with a stock Qwen3. r.caption is the system text,
-+// r.lyrics the user text. Writes {"text":"..."}.
-+int ace_lm_chat(AceLm * ctx, const AceRequest & r, std::string * json, bool (*cancel)(void *), void * cancel_data);
 +
 +// Kanadeic: score how well audio_codes match the request conditions.
 +// Writes {"bpm":recall,...,"caption_pmi":x,"lyrics_pmi":y}.
@@ -1598,41 +1418,6 @@ index 8fc127f..33d3c1f 100644
          // Next token forward
          qw3lm_forward(model, &tok, 1, 0, logits.data());
      }
-diff --git a/src/qwen3-lm.h b/src/qwen3-lm.h
-index d9da422..a76de11 100644
---- a/src/qwen3-lm.h
-+++ b/src/qwen3-lm.h
-@@ -175,6 +175,30 @@ static Qwen3LMConfig qw3lm_load_config(const GGUFModel & gf) {
-         /*max_seq_len*/ 8192,
-     };
- 
-+    // Kanadeic: stock Qwen3 GGUF, config lives in llama.cpp KVs
-+    if (!strcmp(gf_get_str(gf, "general.architecture"), "qwen3")) {
-+        auto u = [&](const char * k, int fb) {
-+            int64_t i = gguf_find_key(gf.gguf, k);
-+            return i < 0 ? fb : (int) gguf_get_val_u32(gf.gguf, i);
-+        };
-+        auto f = [&](const char * k, float fb) {
-+            int64_t i = gguf_find_key(gf.gguf, k);
-+            return i < 0 ? fb : gguf_get_val_f32(gf.gguf, i);
-+        };
-+        struct ggml_tensor * e = ggml_get_tensor(gf.meta, "token_embd.weight");
-+        c.vocab_size           = e ? (int) e->ne[1] : 151936;
-+        c.hidden_size          = u("qwen3.embedding_length", 0);
-+        c.intermediate_size    = u("qwen3.feed_forward_length", 0);
-+        c.n_heads              = u("qwen3.attention.head_count", 0);
-+        c.n_kv_heads           = u("qwen3.attention.head_count_kv", 0);
-+        c.head_dim             = u("qwen3.attention.key_length", 128);
-+        c.n_layers             = u("qwen3.block_count", 0);
-+        c.rope_theta           = f("qwen3.rope.freq_base", 1000000.0f);
-+        c.rms_norm_eps         = f("qwen3.attention.layer_norm_rms_epsilon", 1e-6f);
-+        c.tie_embeddings       = true;
-+        return c;
-+    }
-+
-     const char * j = gf_get_str(gf, "acestep.config_json");
-     if (!j || !j[0]) {
-         fprintf(stderr, "[LM-Config] No acestep.config_json, using 0.6B defaults\n");
 diff --git a/src/request.cpp b/src/request.cpp
 index 8633862..94470bd 100644
 --- a/src/request.cpp
@@ -1821,7 +1606,7 @@ index 8ce72e5..5e8d3db 100644
  
  // Initialize all fields to defaults (matches Python GenerationParams defaults)
 diff --git a/src/task-types.h b/src/task-types.h
-index f1dd582..4cb0a92 100644
+index f1dd582..cef09c5 100644
 --- a/src/task-types.h
 +++ b/src/task-types.h
 @@ -14,6 +14,8 @@ inline constexpr const char * TASK_REPAINT     = "repaint";
@@ -1833,37 +1618,33 @@ index f1dd582..4cb0a92 100644
  
  // Solver identifiers (DiT diffusion sampler, see src/solvers).
  // The string is the canonical solver name resolved by solver_lookup().
-@@ -40,6 +42,8 @@ inline constexpr const char * DCW_MODE_PIX    = "pix";
+@@ -40,6 +42,7 @@ inline constexpr const char * DCW_MODE_PIX    = "pix";
  inline constexpr const char * LM_MODE_NAME_GENERATE = "generate";
  inline constexpr const char * LM_MODE_NAME_INSPIRE  = "inspire";
  inline constexpr const char * LM_MODE_NAME_FORMAT   = "format";
 +inline constexpr const char * LM_MODE_NAME_SCORE    = "score";  // Kanadeic
-+inline constexpr const char * LM_MODE_NAME_CHAT     = "chat";   // Kanadeic
  
  // Audio output format names (JSON field output_format)
  inline constexpr const char * OUTPUT_FORMAT_MP3   = "mp3";
-@@ -66,6 +70,8 @@ inline constexpr const char * LM_UNDERSTAND_INSTRUCTION =
+@@ -66,6 +69,7 @@ inline constexpr const char * LM_UNDERSTAND_INSTRUCTION =
  #define LM_MODE_GENERATE 0  // full: metadata + lyrics + audio codes
  #define LM_MODE_INSPIRE  1  // inspire: metadata + lyrics only (no codes)
  #define LM_MODE_FORMAT   2  // format: metadata + lyrics only (no codes)
 +#define LM_MODE_SCORE    3  // score: PMI of the conditions given audio_codes
-+#define LM_MODE_CHAT     4  // chat: plain text with a stock Qwen3
  
  // DiT instructions (injected into text encoder cross-attention).
  // Fixed instructions for tasks without track name.
 diff --git a/tools/ace-server.cpp b/tools/ace-server.cpp
-index 0dcaf0b..de4bf3f 100644
+index 0dcaf0b..1b8efa6 100644
 --- a/tools/ace-server.cpp
 +++ b/tools/ace-server.cpp
-@@ -576,6 +576,22 @@ static void lm_worker(std::shared_ptr<Job> job, std::vector<AceRequest> ace_reqs
+@@ -576,6 +576,20 @@ static void lm_worker(std::shared_ptr<Job> job, std::vector<AceRequest> ace_reqs
  
      // Execute and always free the ctx, success or failure: the store decides
      // whether the underlying GPU module stays resident.
-+    if (mode == LM_MODE_SCORE || mode == LM_MODE_CHAT) {
++    if (mode == LM_MODE_SCORE) {
 +        std::string js;
-+        int         src = mode == LM_MODE_CHAT ?
-+                              ace_lm_chat(ctx, ace_reqs[0], &js, server_cancel_job, (void *) &job->cancel) :
-+                              ace_lm_score(ctx, ace_reqs[0], &js, server_cancel_job, (void *) &job->cancel);
++        int         src = ace_lm_score(ctx, ace_reqs[0], &js, server_cancel_job, (void *) &job->cancel);
 +        ace_lm_free(ctx);
 +        if (src != 0) {
 +            job->status.store(job->cancel.load() ? JobStatus::CANCELLED : JobStatus::FAILED);
@@ -1878,18 +1659,16 @@ index 0dcaf0b..de4bf3f 100644
      std::vector<AceRequest> out(N);
      int rc = ace_lm_generate(ctx, ace_reqs.data(), N, out.data(), NULL, NULL, server_cancel_job, (void *) &job->cancel,
                               mode);
-@@ -656,6 +672,10 @@ static void handle_lm(const httplib::Request & req, httplib::Response & res) {
+@@ -656,6 +670,8 @@ static void handle_lm(const httplib::Request & req, httplib::Response & res) {
          mode = LM_MODE_INSPIRE;
      } else if (ace_reqs[0].lm_mode == LM_MODE_NAME_FORMAT) {
          mode = LM_MODE_FORMAT;
 +    } else if (ace_reqs[0].lm_mode == LM_MODE_NAME_SCORE) {
 +        mode = LM_MODE_SCORE;
-+    } else if (ace_reqs[0].lm_mode == LM_MODE_NAME_CHAT) {
-+        mode = LM_MODE_CHAT;
      } else {
          json_error(res, 400, "Invalid lm_mode (use: generate, inspire, format)");
          return;
-@@ -789,6 +809,24 @@ static void synth_worker(std::shared_ptr<Job>    job,
+@@ -789,6 +805,24 @@ static void synth_worker(std::shared_ptr<Job>    job,
          return;
      }
  
@@ -1914,7 +1693,7 @@ index 0dcaf0b..de4bf3f 100644
      // Build the flat batch. Seeds are resolved per original request, then
      // synth_batch_size is expanded into per-seed variants in groups[0].
      std::vector<std::vector<AceRequest>> groups(1);
-@@ -812,6 +850,9 @@ static void synth_worker(std::shared_ptr<Job>    job,
+@@ -812,6 +846,9 @@ static void synth_worker(std::shared_ptr<Job>    job,
          for (int i = 0; i < sbs; i++) {
              AceRequest v = r;
              v.seed       = base_seed + i;

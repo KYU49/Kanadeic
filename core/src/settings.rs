@@ -29,6 +29,8 @@ pub struct Settings {
     pub base_model: String,
     pub lm_model: String,
     pub vae_model: String,
+    /// 英訳と作詞に使う Gemma 4。まだ持っていないものも選べる
+    pub text_model: String,
     /// GPU 階層の手動指定(空なら自動)
     pub tier: String,
     /// 英語以外の説明を、英語に直してから渡す
@@ -67,6 +69,7 @@ impl Default for Settings {
             base_model: String::new(),
             lm_model: String::new(),
             vae_model: String::new(),
+            text_model: String::new(),
             tier: String::new(),
             translate: true,
             auto_lrc: true,

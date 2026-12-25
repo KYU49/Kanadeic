@@ -123,6 +123,12 @@ pub fn run(engine: &Engine, job: &Job, cancel: &AtomicBool, mut each: impl FnMut
     if let Some(w) = &job.writer {
         prepare(engine, job, w, &mut reqs, cancel)?;
     }
+    // 長さが自動なら、歌詞を全部歌える長さにする(歌が無い曲は LM が決める)
+    let fitted = job.request.duration <= 0.0 && job.request.task_type == "text2music" && job.request.audio_codes.is_empty();
+    for r in reqs.iter_mut().filter(|r| r.duration <= 0.0 && r.task_type == "text2music" && has_words(&r.lyrics)) {
+        r.duration = writer::span(&r.lyrics, r.bpm, &r.timesignature);
+        engine.note(&format!("歌詞の量から、長さを {} 秒にしました", r.duration));
+    }
     if job.think && lm_applies(&job.request.task_type) && job.request.audio_codes.is_empty() {
         reqs = think(engine, job, reqs, cancel)?;
     }
@@ -133,6 +139,8 @@ pub fn run(engine: &Engine, job: &Job, cancel: &AtomicBool, mut each: impl FnMut
     let mut done = 0;
     while done < reqs.len() {
         let part = &reqs[done..(done + batch).min(reqs.len())];
+        // エンジンは 1 回にひとつの長さしか作れないので、同じ長さの曲だけをまとめる
+        let part = &part[..part.iter().take_while(|r| r.duration == part[0].duration).count()];
         let src = job.source.as_ref().map_or(Source::None, Input::source);
         let rf = reference.as_ref().map_or(Source::None, Source::Pcm);
         let made = match synth_sound(engine, part, src, rf, cancel) {
@@ -148,12 +156,47 @@ pub fn run(engine: &Engine, job: &Job, cancel: &AtomicBool, mut each: impl FnMut
             bail!("頼んだ曲数と返ってきた曲数が違います");
         }
         for (r, m) in part.iter().zip(made) {
-            let out = finish(engine, job, r, m, cancel)?;
+            let mut out = finish(engine, job, r, m, cancel)?;
+            if fitted {
+                out = sing_all(engine, job, r, rf, out, cancel)?;
+            }
             each(done, out)?;
             done += 1;
         }
     }
     Ok(())
+}
+
+/// 歌われなかった行の数。
+pub fn missed(lines: &[Line]) -> usize {
+    lines.iter().filter(|l| !l.sung()).count()
+}
+
+/// 長さが自動の曲で歌い残しがあれば、少し長くして作り直し、一番よく歌えたものを選ぶ。
+fn sing_all(engine: &Engine, job: &Job, r: &Request, rf: Source, first: Output, cancel: &AtomicBool) -> Result<Output> {
+    let base = first.pcm.seconds();
+    let mut best = first;
+    for k in 1..=2 {
+        let n = missed(&best.lines);
+        if n == 0 {
+            break;
+        }
+        let long = ((base * (1.0 + 0.08 * k as f32) / 5.0).ceil() * 5.0).min(600.0);
+        engine.note(&format!("歌われなかった行が {n} 行あるので、{long} 秒で作り直します({k} 回目)"));
+        let mut ask = Request { duration: long, seed: (r.seed + k * 7919) & 0xffff_ffff, ..r.clone() };
+        if job.think {
+            // 設計図も別の種で考え直す
+            ask.audio_codes.clear();
+            ask.lm_seed = job.request.lm_seed;
+            ask = think(engine, job, vec![ask], cancel)?.remove(0);
+        }
+        let m = synth_sound(engine, std::slice::from_ref(&ask), Source::None, rf, cancel)?.remove(0);
+        let out = finish(engine, job, &ask, m, cancel)?;
+        if !out.lines.is_empty() && missed(&out.lines) < n {
+            best = out;
+        }
+    }
+    Ok(best)
 }
 
 /// 説明を英語に直し、おまかせの歌詞を書く。

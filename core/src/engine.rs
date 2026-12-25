@@ -2,6 +2,7 @@
 
 use crate::pcm::Pcm;
 use crate::request::Request;
+use crate::text::TextServer;
 use anyhow::{Context, Result, anyhow, bail};
 use serde_json::Value;
 use std::io::{BufRead, BufReader};
@@ -40,6 +41,8 @@ struct Running {
 #[derive(Clone)]
 pub struct Engine {
     run: Arc<Mutex<Option<Running>>>,
+    /// 英訳と作詞の間だけ動かす
+    text: Arc<Mutex<Option<TextServer>>>,
     progress: Arc<Mutex<Progress>>,
     log: Arc<Mutex<Vec<String>>>,
     http: ureq::Agent,
@@ -84,7 +87,7 @@ impl Engine {
             .proxy(None)
             .build()
             .into();
-        Self { run: Default::default(), progress: Default::default(), log: Default::default(), http }
+        Self { run: Default::default(), text: Default::default(), progress: Default::default(), log: Default::default(), http }
     }
 
     pub fn progress(&self) -> Progress {
@@ -105,7 +108,16 @@ impl Engine {
         self.run.lock().unwrap().as_mut().is_some_and(|r| matches!(r.child.try_wait(), Ok(None)))
     }
 
+    /// 文章用のモデルを片付けて、VRAM を空ける。
+    pub fn rest(&self) {
+        self.text.lock().unwrap().take();
+    }
+
     pub fn stop(&self) {
+        // 使っている最中なら、使い終わったところで片付く
+        if let Ok(mut t) = self.text.try_lock() {
+            t.take();
+        }
         if let Some(mut r) = self.run.lock().unwrap().take() {
             let _ = r.child.kill();
             let _ = r.child.wait();
@@ -208,6 +220,7 @@ impl Engine {
 
     /// 仕事を投げて終わりまで待つ。cancel が立ったらエンジン側も止める。
     fn job(&self, path: &str, content_type: &str, body: &[u8], cancel: &AtomicBool) -> Result<(String, Vec<u8>)> {
+        self.rest();
         let mut res = self.http.post(self.url(path)?).content_type(content_type).send(body).context("エンジンに送れません")?;
         let b = Self::body(&mut res)?;
         let v: Value = serde_json::from_slice(&b).unwrap_or_default();
@@ -271,12 +284,20 @@ impl Engine {
         out.into_iter().zip(reqs.iter().cycle()).map(|(v, base)| merge(base, v)).collect()
     }
 
-    /// 公式の Qwen3 に、決まり(system)と文(user)を渡して書いてもらう。
+    /// 文章用のモデルに、決まり(system)と文(user)を渡して書いてもらう。
     pub fn chat(&self, model: &str, system: &str, user: &str, temperature: f32, seed: i64, cancel: &AtomicBool) -> Result<String> {
-        let r = Request { lm_mode: "chat".into(), lm_model: model.into(), caption: system.into(), lyrics: user.into(), lm_temperature: temperature, lm_top_p: 0.9, lm_seed: seed, ..Default::default() };
-        let (_, b) = self.job("/lm", "application/json", &serde_json::to_vec(&r)?, cancel)?;
-        let v: Value = serde_json::from_slice(&b)?;
-        Ok(v["text"].as_str().unwrap_or_default().to_string())
+        let config = self.run.lock().unwrap().as_ref().map(|r| r.config.clone()).ok_or_else(|| anyhow!("エンジンが動いていません"))?;
+        let path = config.models.join(model);
+        let mut text = self.text.lock().unwrap();
+        if !text.as_mut().is_some_and(|t| t.model == path && t.alive()) {
+            text.take();
+            *text = Some(TextServer::start(&config.dir, &path, &config.device, &self.http, cancel)?);
+        }
+        let r = text.as_ref().unwrap().chat(&self.http, system, user, temperature, seed, cancel);
+        if r.is_err() {
+            text.take();
+        }
+        r
     }
 
     pub fn score(&self, req: &Request, cancel: &AtomicBool) -> Result<Value> {
@@ -439,14 +460,14 @@ fn parse_progress(line: &str) -> Option<Progress> {
 
 /// アプリが落ちてもエンジンが残らないように、同じジョブに入れる。
 #[cfg(windows)]
-struct JobGuard(windows::Win32::Foundation::HANDLE);
+pub(crate) struct JobGuard(windows::Win32::Foundation::HANDLE);
 
 #[cfg(windows)]
 unsafe impl Send for JobGuard {}
 
 #[cfg(windows)]
 impl JobGuard {
-    fn new(child: &Child) -> Self {
+    pub(crate) fn new(child: &Child) -> Self {
         use std::os::windows::io::AsRawHandle;
         use windows::Win32::Foundation::HANDLE;
         use windows::Win32::System::JobObjects::*;
@@ -476,7 +497,7 @@ impl Drop for JobGuard {
 }
 
 #[cfg(not(windows))]
-struct JobGuard;
+pub(crate) struct JobGuard;
 
 #[cfg(not(windows))]
 impl JobGuard {

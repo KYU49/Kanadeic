@@ -1,6 +1,8 @@
 /target
 /engine/src
 /engine/build
+/engine/llama
+/engine/llama-build
 /engine/bin
 /engine/*.log
 /dist

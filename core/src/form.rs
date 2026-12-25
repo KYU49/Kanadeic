@@ -236,6 +236,8 @@ pub struct Form {
     pub language: String,
     /// 0 = 自動
     pub duration: f32,
+    /// 長さを歌詞の量に合わせて決めるか
+    pub auto_length: bool,
     pub bpm: f32,
     pub key: String,
     pub time: String,
@@ -278,6 +280,7 @@ impl Default for Form {
             auto_lyrics: true,
             language: String::new(),
             duration: 120.0,
+            auto_length: true,
             bpm: 0.0,
             key: String::new(),
             time: String::new(),
@@ -347,8 +350,13 @@ impl Models {
             Role::Base => s.base_model.clone(),
             Role::Lm => s.lm_model.clone(),
             Role::Vae => s.vae_model.clone(),
+            Role::Text => s.text_model.clone(),
             _ => String::new(),
         };
+        // 文章用のモデルは、ほかのフォルダのものもそのまま使える
+        if role == Role::Text && std::path::Path::new(&chosen).is_absolute() && std::path::Path::new(&chosen).is_file() {
+            return Ok(chosen);
+        }
         let has = |n: &str| self.local.iter().any(|m| m.name == n);
         if has(&chosen) {
             return Ok(chosen);
@@ -581,7 +589,7 @@ impl Form {
     pub fn assist(&self, m: &Models, mode: &str) -> Result<Request> {
         let mut r = self.base_request(m)?;
         r.lyrics = self.own_lyrics();
-        r.duration = self.duration;
+        r.duration = self.seconds();
         r.lm_model = self.lm(m)?;
         r.lm_mode = mode.into();
         r.caption = self.caption.trim().to_string();
@@ -593,6 +601,11 @@ impl Form {
             bail!("先に、どんな曲にするかを書いてください");
         }
         Ok(r)
+    }
+
+    /// 作る長さ。自動なら説明に書かれた長さ、それも無ければ 0(歌詞の量などで決める)。
+    pub fn seconds(&self) -> f32 {
+        if self.auto_length { crate::writer::asked(&self.caption) } else { self.duration.max(10.0) }
     }
 
     fn own_lyrics(&self) -> String {
@@ -627,14 +640,15 @@ impl Form {
                     // 空のままにすると LM が歌詞から書く
                     r.lyrics = String::new();
                 }
-                r.duration = self.duration;
+                r.duration = self.seconds();
                 if r.lyrics.is_empty() && !a.think {
                     bail!("歌詞をおまかせにするには「設計図を考える(LM)」をオンにしてください");
                 }
                 if r.caption.is_empty() && r.lyrics.is_empty() {
                     bail!("どんな曲にするか、説明か歌詞を書いてください");
                 }
-                if r.duration <= 0.0 && !(a.think && a.cot_metas) {
+                // 歌詞があれば generate が量に合わせて決める。無ければ LM に任せる
+                if r.duration <= 0.0 && r.lyrics == INSTRUMENTAL && !(a.think && a.cot_metas) {
                     r.duration = 120.0;
                 }
                 if a.think || !r.lyrics.is_empty() {
@@ -868,7 +882,10 @@ impl Form {
         self.voice = if r.lyrics.trim() == INSTRUMENTAL { Voice::None } else { Voice::Any };
         self.negative = if r.dit_negative_prompt.is_empty() { r.lm_negative_prompt.clone() } else { r.dit_negative_prompt.clone() };
         self.language = r.vocal_language.clone();
-        self.duration = r.duration.round();
+        self.auto_length = r.duration <= 0.0;
+        if !self.auto_length {
+            self.duration = r.duration.round();
+        }
         self.bpm = r.bpm as f32;
         self.key = r.keyscale.clone();
         self.time = r.timesignature.clone();

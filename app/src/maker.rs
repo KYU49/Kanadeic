@@ -125,7 +125,7 @@ fn text_ref<'a>(f: &'a mut Form, key: &str) -> &'a mut String {
 }
 
 const NUMS: &[(&str, NumSpec)] = &[
-    ("duration", spec("長さ", (0., 600.), 5.).unit("秒").zero("自動")),
+    ("duration", spec("秒数", (10., 600.), 5.).unit("秒")),
     ("bpm", spec("テンポ(BPM)", (0., 240.), 1.).zero("自動")),
     ("count", spec("作る曲数", (1., 16.), 1.)),
     ("cover", spec("元の流れの強さ", (0., 1.), 0.05)),
@@ -477,7 +477,7 @@ impl Maker {
             self.f.bpm = r.bpm as f32;
             self.f.key = r.keyscale.clone();
             self.f.time = r.timesignature.clone();
-            if r.duration > 0.0 {
+            if r.duration > 0.0 && !self.f.auto_length {
                 self.f.duration = r.duration;
             }
         }
@@ -820,8 +820,9 @@ impl Maker {
             _ => "歌詞",
         };
         // 長さに対して行が多すぎると、モデルが行を飛ばして歌う
-        let room = writer::capacity(self.f.duration);
-        let crowded = (new && !auto && self.f.duration > 0.0 && writer::count(&self.f.lyrics) as f32 > room as f32 * 1.2).then_some(room);
+        let sec = self.f.seconds();
+        let room = writer::capacity(sec);
+        let crowded = (new && !auto && sec > 0.0 && writer::count(&self.f.lyrics) as f32 > room as f32 * 1.2).then_some(room);
         const TAGS: [&str; 7] = ["Intro", "Verse", "Pre-Chorus", "Chorus", "Bridge", "Guitar Solo", "Outro"];
         div()
             .flex()
@@ -849,6 +850,34 @@ impl Maker {
             })
             .when_some(crowded, |d, n| d.child(ui::hint(trf("この長さで歌えるのは {} 行くらいです。多いと、飛ばされる行が出ます", &[&n.to_string()]))))
             .child(self.pick("歌う言語", "language"))
+    }
+
+    fn render_length(&self, cx: &Context<Self>) -> Div {
+        let me = cx.entity().downgrade();
+        let f = &self.f;
+        let note = if f.seconds() > 0.0 {
+            trf("説明に書かれたとおり、{} にします", &[&ui::clock(f.seconds())])
+        } else if f.voice == Voice::None {
+            tr("説明に合わせて、モデルが長さを決めます")
+        } else if f.auto_lyrics || f.lyrics.trim().is_empty() {
+            tr("書いた歌詞を全部歌える長さにします。歌い残しがあれば、少し長くして作り直します")
+        } else {
+            let sec = writer::span(&f.lyrics, f.bpm as i32, &f.time);
+            trf("この歌詞なら {} くらいです。歌い残しがあれば、少し長くして作り直します", &[&ui::clock(sec)])
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .child(ui::caption("長さ"))
+            .child(ui::segments("length", &[(true, "自動(歌詞を全部歌う)"), (false, "秒数を決める")], f.auto_length, move |v, _, cx| {
+                me.update(cx, |this, cx| {
+                    this.f.auto_length = v;
+                    this.touched(cx);
+                })
+                .ok();
+            }))
+            .child(if f.auto_length { ui::hint(note).into_any_element() } else { self.num("duration").into_any_element() })
     }
 
     fn render_tracks(&self, cx: &Context<Self>) -> Div {
@@ -1146,7 +1175,7 @@ impl Render for Maker {
             .when(matches!(task, Task::Cover | Task::Remix | Task::Repaint | Task::Extend | Task::Restyle), |d| d.child(self.render_task()))
             .when(task != Task::Extract, |d| d.child(self.render_caption(cx)).child(self.render_voice(cx)))
             .when(task.uses_lyrics() && self.f.voice != Voice::None, |d| d.child(self.render_lyrics(cx)))
-            .when(task == Task::New, |d| d.child(self.num("duration")))
+            .when(task == Task::New, |d| d.child(self.render_length(cx)))
             .when(task != Task::Extract, |d| d.child(self.render_refs(cx)))
             .child(ui::field("曲名", ui::input(&self.inputs["title"])))
             .child(self.render_folds(cx))

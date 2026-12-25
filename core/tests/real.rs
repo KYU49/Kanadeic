@@ -11,6 +11,11 @@ use std::time::Instant;
 
 const LYRICS: &str = "[Intro]\n\n[Verse]\n朝の光が窓を叩く\n新しい風が頬をなでる\n\n[Chorus]\n走り出せ 空の向こうへ\n歌声を乗せて どこまでも\n\n[Outro]";
 
+/// 英訳と作詞に使うモデル(KANADEIC_WRITER で別の大きさも試せる)。
+fn writer() -> String {
+    std::env::var("KANADEIC_WRITER").unwrap_or_else(|_| kanadeic_core::gpu::text_file("12B"))
+}
+
 struct Bench {
     engine: Engine,
     out: PathBuf,
@@ -202,9 +207,10 @@ fn 途中で止められる() {
 
 #[test]
 #[ignore]
-fn 日本語の説明から英訳と作詞をして歌ものを作れる() {
+fn 日本語の説明から英訳と作詞ができる() {
     let b = Bench::new();
-    let (w, no) = ("Qwen3-4B-Q4_K_M.gguf", AtomicBool::new(false));
+    let (w, no) = (writer(), AtomicBool::new(false));
+    let w = w.as_str();
     for (t, want) in [
         ("深夜のクラブで鳴る、重い低音のテクノ。だんだん盛り上がる", "techno"),
         ("和太鼓と三味線、尺八を重ねた勇ましい和風ロック", "shamisen"),
@@ -212,22 +218,81 @@ fn 日本語の説明から英訳と作詞をして歌ものを作れる() {
         ("小さなバーのジャズトリオ。ウォーキングベースとブラシのドラム、気だるい歌", "jazz"),
         ("森の中で目を覚ますような、アンビエント。鳥の声と温かいパッド", "ambient"),
     ] {
+        let at = Instant::now();
         let (p, bpm) = kanadeic_core::writer::to_prompt(&b.engine, w, t, &no).unwrap();
-        println!("{t}\n  → {p} [{bpm}]");
+        println!("{t}\n  → {p} [{bpm}] {:.1}秒", at.elapsed().as_secs_f32());
         assert!(p.to_lowercase().contains(want), "{want} が抜けている");
         assert!((40..=220).contains(&bpm));
         assert!(want != "ballad" || bpm <= 95, "バラードなのに {bpm}");
         assert!(want != "techno" || (115..=150).contains(&bpm), "テクノなのに {bpm}");
     }
-    let mut r = b.req(&b.turbo);
-    r.caption = "夏祭りの帰り道、少し切ない歌もの。花火、女性ボーカル".into();
-    r.lyrics.clear();
-    r.vocal_language.clear();
-    let o = b.go("writer", Job { request: r, seeds: vec![1], writer: Some(w.into()), max_batch: 1, ..Default::default() });
-    println!("{}", o[0].request.lyrics);
-    assert_eq!(o[0].request.vocal_language, "ja");
-    assert!(o[0].lines.len() >= 3 && !o[0].sections.is_empty());
+    for (idea, lang, sec) in [("真夜中の高速道路を走るシティポップ", "", 0.0), ("雨の日の失恋バラード", "ja", 60.0), ("朝のコーヒーのCMソング。30秒くらいで短く", "", 0.0), ("Punk rock about missing the last train", "", 0.0)] {
+        let at = Instant::now();
+        let l = kanadeic_core::writer::lyrics(&b.engine, w, idea, lang, if sec > 0.0 { sec } else { kanadeic_core::writer::asked(idea) }, 1, &no).unwrap();
+        println!("--- {idea}: {} 行, 自動なら {} 秒, 書くのに {:.1}秒\n{l}\n", kanadeic_core::writer::count(&l), kanadeic_core::writer::span(&l, 0, ""), at.elapsed().as_secs_f32());
+    }
 }
+
+/// writer::span の係数を決めるための測定。余裕のある長さで作り、1 行ごとの時間を出す。
+#[test]
+#[ignore]
+fn 一行にかかる時間を測る() {
+    let b = Bench::new();
+    let only = std::env::var("KANADEIC_CASE").unwrap_or_default();
+    let words = "[Verse]\n改札を抜けて 風が変わる\n知らない街の 匂いがした\n地図は閉じたまま 歩き出そう\n靴ひもをひとつ 結び直して\n\n[Chorus]\n走れ 走れ 朝の光へ\n昨日の涙は 置いていこう\n走れ 走れ 声が枯れても\n新しい歌が 待っている";
+    for bpm in [72, 95, 120, 150, 175].into_iter().filter(|b| only.is_empty() || only.split(',').any(|o| o == b.to_string())) {
+        let mut r = b.req(&b.turbo);
+        (r.caption, r.lyrics, r.bpm, r.duration) = ("J-pop song with bright band sound, female vocal".into(), words.into(), bpm, 90.0);
+        for o in b.go(&format!("pace-{bpm}"), Job { request: r, seeds: vec![1, 2], max_batch: 2, ..Default::default() }) {
+            let t: Vec<String> = o.lines.iter().map(|l| format!("{:.1}-{:.1}{}", l.start, l.end, if l.sung() { "" } else { "×" })).collect();
+            println!("BPM {bpm}: {}", t.join("  "));
+        }
+    }
+}
+
+/// 長さを自動にして、書いた歌詞がすべて歌われるか。
+#[test]
+#[ignore]
+fn 自動の長さで歌詞を全部歌う() {
+    let b = Bench::new();
+    let short = "[Verse]\n改札を抜けて 風が変わる\n知らない街の 匂いがした\n地図は閉じたまま 歩き出そう\n靴ひもをひとつ 結び直して\n\n[Chorus]\n走れ 走れ 朝の光へ\n昨日の涙は 置いていこう\n走れ 走れ 声が枯れても\n新しい歌が 待っている";
+    let long = format!("{short}\n\n[Verse 2]\n古い手紙を 読み返して\nあの日の約束 思い出した\n遠回りしても 構わないさ\n空はどこまでも 続いている\n\n[Chorus]\n走れ 走れ 朝の光へ\n昨日の涙は 置いていこう\n走れ 走れ 声が枯れても\n新しい歌が 待っている\n\n[Bridge]\n立ち止まる夜も あるけれど\n君の言葉が 灯りになる\n\n[Chorus]\n走れ 走れ 明日の先へ\n終わらない夢を 抱きしめて");
+    let en = "[Verse]\nStreetlights hum a tired tune\nCoffee cold beneath the moon\nI keep your letter in my coat\nEvery word a paper boat\n\n[Chorus]\nSo sail me home, sail me home\nThrough the static and the foam\nIf the morning finds me slow\nSail me home before I go";
+    // (名前, 説明, 歌詞, BPM)
+    let cases = [
+        ("auto-short", "J-pop rock with bright guitars, female vocal", short.to_string(), 140),
+        ("auto-long", "J-pop rock with bright guitars, female vocal", long, 140),
+        ("auto-ballad", "Slow piano ballad, male vocal, strings", short.to_string(), 72),
+        ("auto-en", "Indie folk with acoustic guitar, soft male vocal", en.to_string(), 0),
+        ("auto-all", "夏祭りの帰り道、少し切ない歌もの。花火、女性ボーカル", String::new(), 0),
+    ];
+    let only = std::env::var("KANADEIC_CASE").unwrap_or_default();
+    let mut bad = vec![];
+    for (name, caption, lyrics, bpm) in cases.into_iter().filter(|c| c.0.contains(&only)) {
+        let mut r = b.req(&b.turbo);
+        (r.caption, r.lyrics, r.bpm, r.duration) = (caption.into(), lyrics, bpm, 0.0);
+        r.vocal_language.clear();
+        let at = Instant::now();
+        let o = b.go(name, Job { request: r, seeds: vec![1, 2], writer: Some(writer()), max_batch: 2, ..Default::default() });
+        for o in &o {
+            let miss = generate::missed(&o.lines);
+            let end = o.lines.last().map_or(0.0, |l| l.end);
+            println!("{name}: {} 行中 {} 行を歌わず / 長さ {:.0} 秒 / 最初の行 {:.1} 秒 / 最後の行の終わり {end:.1} 秒 / BPM {} / ここまで {:.0} 秒", o.lines.len(), miss, o.pcm.seconds(), o.lines[0].start, o.request.bpm, at.elapsed().as_secs_f32());
+            if miss > 0 {
+                bad.push(format!("{name}: {:?}", o.lines.iter().filter(|l| !l.sung()).map(|l| &l.text).collect::<Vec<_>>()));
+            }
+        }
+        if name == "auto-all" {
+            println!("{}", o[0].request.lyrics);
+            assert_eq!(o[0].request.vocal_language, "ja");
+        }
+    }
+    for l in b.engine.log_tail(100000).iter().filter(|l| l.contains("作り直し") || l.contains("長さを")) {
+        println!("  {l}");
+    }
+    assert!(bad.is_empty(), "歌い残し: {bad:#?}");
+}
+
 
 /// KANADEIC_ADAPTERS に、2B 版 turbo で学習したアダプターを入れておく。
 #[test]

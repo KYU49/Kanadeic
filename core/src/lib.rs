@@ -13,6 +13,7 @@ pub mod pcm;
 pub mod player;
 pub mod request;
 pub mod settings;
+pub mod text;
 pub mod train;
 pub mod writer;
 

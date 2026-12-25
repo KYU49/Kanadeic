@@ -1,7 +1,7 @@
 //! 文章の下ごしらえ。日本語などで書かれた説明を英語に直し、歌詞も書く。
 //!
 //! ACE-Step の LM は英語以外の説明をほとんど読み取れず、頼みと違う曲になりやすい。
-//! そこで、公式の Qwen3 を同じエンジンで動かして間に立てる。
+//! そこで、Gemma 4 を間に立てる(動かし方は text.rs)。
 
 use crate::engine::Engine;
 use crate::form::{LANGUAGES, guess_language};
@@ -77,6 +77,9 @@ pub fn localize(engine: &Engine, model: &str, r: &mut Request, cancel: &AtomicBo
         if r.bpm == 0 && r.task_type == "text2music" {
             r.bpm = bpm;
         }
+    } else if r.bpm == 0 && r.duration <= 0.0 && r.task_type == "text2music" && !r.caption.trim().is_empty() {
+        // 長さを歌詞から決めるには、テンポの見当が要る
+        r.bpm = to_prompt(engine, model, &r.caption, cancel)?.1;
     }
     if needs(&r.source_caption) {
         r.source_caption = to_prompt(engine, model, &r.source_caption, cancel)?.0;
@@ -89,9 +92,77 @@ pub fn localize(engine: &Engine, model: &str, r: &mut Request, cancel: &AtomicBo
     Ok(())
 }
 
-/// その長さで無理なく歌える行数。前奏に 10 秒ほど、1 行に 5 秒ほど使うと見ている。
+/// その長さで無理なく歌える行数。前奏と余韻に 15 秒ほど、1 行に 5 秒ほど使うと見ている。
 pub fn capacity(seconds: f32) -> usize {
-    (((seconds - 10.0) / 5.0).round() as usize).clamp(4, 44)
+    (((seconds - 15.0) / 5.0).round() as usize).clamp(4, 44)
+}
+
+/// 1 行を歌うのにかかる拍の数え方のもとになる、音の数の見当。漢字は 2 音、英単語は母音のまとまりで数える。
+fn sounds(line: &str) -> f32 {
+    let mut n = 0.0;
+    let mut vowel = false;
+    for c in line.chars() {
+        let v = "aeiouyAEIOUYáéíóúàèìòùâêîôûäëïöüãõ".contains(c);
+        n += match c {
+            // 小さいかなは前の音とひとつ(「っ」は 1 音)
+            'ゃ' | 'ゅ' | 'ょ' | 'ぁ' | 'ぃ' | 'ぅ' | 'ぇ' | 'ぉ' | 'ャ' | 'ュ' | 'ョ' | 'ァ' | 'ィ' | 'ゥ' | 'ェ' | 'ォ' => 0.0,
+            'ぁ'..='ヿ' | '가'..='힣' => 1.0,
+            '一'..='鿿' | '々' => 1.7,
+            _ if v && !vowel => 1.0,
+            // キリル文字など、母音を見分けない文字
+            _ if c.is_alphabetic() && c as u32 >= 0x370 => 0.45,
+            _ => 0.0,
+        };
+        vowel = v;
+    }
+    n
+}
+
+/// 歌詞を全部歌うのに合う長さ(秒)。測ると、1 行に遅い曲で 2 小節、速い曲で 4 小節を使い、5.4 秒より短くはならない。
+/// 言葉が多い行はその分のばす。
+pub fn span(lyrics: &str, bpm: i32, time: &str) -> f32 {
+    let beats = time.split('/').next().and_then(|t| t.trim().parse::<f32>().ok()).filter(|b| (2.0..=12.0).contains(b)).unwrap_or(4.0);
+    // 6/8 や 12/8 は 8 分音符で数えるので、1 拍の長さが半分
+    let beats = if beats >= 6.0 { beats / 2.0 } else { beats };
+    let bar = beats * 60.0 / if bpm > 0 { bpm.clamp(50, 200) as f32 } else { 110.0 };
+    // 前奏(8〜17 秒)と終わりの余韻。遅い曲ほど長い
+    let mut sec = (8.0 * bar).max(18.0);
+    let mut sung = true;
+    for l in lyrics.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        if l.starts_with('[') {
+            // 歌の無い区間(前奏・間奏・ソロ)は 4 小節
+            sec += if sung { bar } else { 4.0 * bar };
+            sung = false;
+        } else {
+            sec += (2.0 * bar).clamp(5.4, 7.2).max(sounds(l) / 3.6);
+            sung = true;
+        }
+    }
+    ((sec / 5.0).ceil() * 5.0).clamp(30.0, 600.0)
+}
+
+/// 説明の中で頼まれた長さ(秒)。「30秒くらい」「3分半」「2 minutes」など。無ければ 0。
+pub fn asked(text: &str) -> f32 {
+    let t: Vec<char> = text.to_lowercase().chars().map(|c| if ('０'..='９').contains(&c) { (c as u32 - '０' as u32 + '0' as u32) as u8 as char } else { c }).collect();
+    let (mut total, mut i) = (0.0, 0);
+    while i < t.len() {
+        if !t[i].is_ascii_digit() {
+            i += 1;
+            continue;
+        }
+        let from = i;
+        while i < t.len() && (t[i].is_ascii_digit() || t[i] == '.') {
+            i += 1;
+        }
+        let n: f32 = t[from..i].iter().collect::<String>().parse().unwrap_or(0.0);
+        let unit: String = t[i..].iter().filter(|c| **c != ' ' && **c != '-').take(3).collect();
+        if unit.starts_with('秒') || unit.starts_with("sec") {
+            total += n;
+        } else if (unit.starts_with('分') && !unit.starts_with("分の")) || unit.starts_with("min") {
+            total += n * 60.0 + if unit.starts_with("分半") { 30.0 } else { 0.0 };
+        }
+    }
+    if total > 0.0 { total.clamp(10.0, 600.0) } else { 0.0 }
 }
 
 /// 見出しを除いた、歌う行の数。
@@ -109,14 +180,16 @@ fn fit(t: &str, max: usize) -> String {
     parts.iter().map(|p| p.join("\n")).collect::<Vec<_>>().join("\n\n")
 }
 
-/// 曲に合う歌詞を書く。lang が空なら、説明の言葉に合わせる。
+/// 曲に合う歌詞を書く。lang が空なら、説明の言葉に合わせる。seconds が 0 なら、1 曲としてちょうどよい量にする。
 pub fn lyrics(engine: &Engine, model: &str, idea: &str, lang: &str, seconds: f32, seed: i64, cancel: &AtomicBool) -> Result<String> {
     engine.set_stage("歌詞を書き中");
     let lang = if lang.is_empty() { guess_language(idea) } else { lang };
     let name = LANGUAGES.iter().find(|l| l.0 == lang && !lang.is_empty()).map_or("英語", |l| l.1);
-    let sec = if seconds > 0.0 { seconds } else { 120.0 };
-    let lines = capacity(sec);
-    let shape = match sec as i32 {
+    let free = seconds <= 0.0;
+    let lines = if free { 44 } else { capacity(seconds) };
+    let amount = if free { "20〜26 行くらい。「短く」「長めに」などの指定があれば、それに合わせて行と見出しを増減する".into() } else { format!("{lines} 行くらい。それより長くしない") };
+    let shape = match seconds as i32 {
+        _ if free => "[Verse 1] [Pre-Chorus] [Chorus] [Verse 2] [Chorus] [Bridge] [Chorus]",
         ..=45 => "[Verse] [Chorus]",
         46..=80 => "[Verse] [Pre-Chorus] [Chorus]",
         81..=150 => "[Verse 1] [Pre-Chorus] [Chorus] [Verse 2] [Chorus] [Outro]",
@@ -125,7 +198,7 @@ pub fn lyrics(engine: &Engine, model: &str, idea: &str, lang: &str, seconds: f32
     let system = format!(
         "あなたはプロの作詞家です。頼まれた曲に合う歌詞を{name}で書きます。\n決まり:\n\
          - 見出しは英語の角かっこで、{shape} の順に使う。\n\
-         - 歌詞は全部で {lines} 行くらい。それより長くしない。\n\
+         - 歌詞は全部で {amount}。\n\
          - 1 行は短く、歌いやすくする(日本語なら 7〜16 文字)。情景が浮かぶ言葉を選び、ありきたりな言い回しや同じ行のくり返しを避ける。サビは覚えやすくする。\n\
          - 題名、説明、記号、訳は書かない。歌詞だけを書く。"
     );
@@ -201,6 +274,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn 長さは歌詞の量とテンポに合わせて決まる() {
+        let verse = "[Verse]\n夏の風が 頬をなでる\n線香花火 ゆれている\n君の声が まだ残る\n帰り道は 遠くなる";
+        let two = format!("{verse}\n\n[Chorus]\n{}", &verse[8..]);
+        assert!(span(verse, 110, "") < span(&two, 110, "") && span(&two, 150, "4") <= span(&two, 75, "4"));
+        assert!((35.0..=50.0).contains(&span(verse, 110, "")), "{}", span(verse, 110, ""));
+        // 間奏の分は長くなる。短すぎ・長すぎにはしない
+        assert!(span(&format!("{verse}\n\n[Guitar Solo]\n\n[Outro]"), 110, "") > span(verse, 110, ""));
+        assert_eq!((span("", 0, ""), span(&"あいうえおかきくけこ\n".repeat(999), 100, "")), (30.0, 600.0));
+        assert_eq!(["30秒くらいで短く", "３分半の曲", "2 minutes long", "1分30秒", "8分の6拍子、120 BPM の 80年代"].map(asked), [30.0, 210.0, 120.0, 90.0, 0.0]);
+        assert_eq!((sounds("きょうは晴れ"), sounds("Hold me close tonight"), sounds("사랑해")), (5.7, 6.0, 3.0));
+    }
+
+    #[test]
     fn 英語に直す文だけを見分け_テンポを取り出す() {
         assert!(needs("熱いロック") && needs("J-POP, バラード") && needs("발라드"));
         assert!(!needs("Rock ballad, café, 120 BPM — ok"));
@@ -210,7 +296,7 @@ mod tests {
         // 行数を収めても、見出しは全部残る
         let long = "[Verse]\na\nb\nc\nd\ne\n\n[Chorus]\nf\ng\nh";
         assert_eq!(fit(long, 4), "[Verse]\na\nb\n\n[Chorus]\nf\ng");
-        assert_eq!((fit(long, 8).as_str(), count(long), capacity(60.0), capacity(0.0)), (long, 8, 10, 4));
+        assert_eq!((fit(long, 8).as_str(), count(long), capacity(60.0), capacity(0.0)), (long, 8, 9, 4));
         assert_eq!(japanese("君の笑颜が风に飞ぶ、梦の时间"), "君の笑顔が風に飛ぶ、夢の時間");
         let same = "机の上の本、后の月、里の秋、声・学校・会う・恋の歌・画面・写真・独り・礼・虫の音・叶う・据える・失踪・危惧・北斗・云う";
         assert_eq!(japanese(same), same);

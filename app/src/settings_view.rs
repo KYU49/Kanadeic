@@ -6,7 +6,7 @@ use crate::ui::{self, Changed, Kind, Pick};
 use crate::theme;
 use gpui::{prelude::*, *};
 use gpui_component::scroll::ScrollableElement;
-use kanadeic_core::gpu::TIERS;
+use kanadeic_core::gpu::{Role, TEXTS, TIERS, text_file};
 use kanadeic_core::models::{self, Kind as ModelKind};
 use kanadeic_core::settings::Settings;
 use kanadeic_core::train;
@@ -40,6 +40,7 @@ fn text<'a>(s: &'a mut Settings, key: &str) -> &'a mut String {
         "base" => &mut s.base_model,
         "lm" => &mut s.lm_model,
         "vae" => &mut s.vae_model,
+        "text" => &mut s.text_model,
         "device" => &mut s.device,
         "language" => &mut s.language,
         _ => unreachable!("知らない設定: {key}"),
@@ -59,7 +60,7 @@ impl SettingsView {
         ];
         let auto = |v: &str| (String::new(), v.to_string());
         let mut picks = HashMap::new();
-        for key in ["tier", "turbo", "sft", "base", "lm", "vae", "device", "language", "vae_chunk", "score_scale"] {
+        for key in ["tier", "turbo", "sft", "base", "lm", "vae", "text", "device", "language", "vae_chunk", "score_scale"] {
             let items: Vec<(String, String)> = match key {
                 "tier" => std::iter::once(auto(&tr("GPU に合わせて自動")))
                     .chain(TIERS.iter().map(|t| (t.id.to_string(), trf("{} GB 以上向け", &[&format!("{:.0}", t.min_gb)]).to_string())))
@@ -109,6 +110,11 @@ impl SettingsView {
             let values = self.studio.update(cx, |s, _| ["turbo", "sft", "base", "lm", "vae"].map(|k| (k, text(&mut s.settings, k).clone())));
             (local, values)
         };
+        let (items, now) = (self.text_items(cx), self.studio.read(cx).settings.text_model.clone());
+        self.picks["text"].update(cx, |p, cx| {
+            p.set_items(items, window, cx);
+            p.set(&now, window, cx);
+        });
         for (k, v) in values {
             let items = std::iter::once((String::new(), tr("自動").to_string()))
                 .chain(
@@ -129,6 +135,52 @@ impl SettingsView {
                 p.set(&v, window, cx);
             });
         }
+    }
+
+    /// 英訳と作詞に使う Gemma 4 の選択肢。まだ持っていない大きさも並べる。
+    fn text_items(&self, cx: &Context<Self>) -> Vec<(String, String)> {
+        let s = self.studio.read(cx);
+        let have = |n: &str| s.local.iter().any(|m| m.name == n);
+        let vram = s.gpu.as_ref().map_or(0.0, |g| g.vram_gb());
+        let mut v = vec![(String::new(), trf("GPU に合わせて自動({})", &[s.tier().text]).to_string())];
+        for (size, need, note) in TEXTS {
+            let name = text_file(size);
+            let bytes = models::catalog().iter().find(|e| e.name == name).map_or(0, |e| e.size);
+            let note = if vram < *need { "この GPU に収まらず遅い" } else { note };
+            let mut t = format!("Gemma 4 {size} · {} · {}", ui::bytes(bytes), tr(note));
+            if have(&name) {
+                t += &format!(" · {}", tr("あり"));
+            }
+            v.push((name, t));
+        }
+        // 自分で入れた、一覧に無いもの
+        for m in s.local.iter().filter(|m| m.kind == ModelKind::Text && !v.iter().any(|i| i.0 == m.name)).collect::<Vec<_>>() {
+            v.push((m.name.clone(), m.name.trim_end_matches(".gguf").to_string()));
+        }
+        let now = &s.settings.text_model;
+        if !v.iter().any(|i| i.0 == *now) {
+            v.push((now.clone(), std::path::Path::new(now).file_stem().map_or_else(|| now.clone(), |n| n.to_string_lossy().into_owned())));
+        }
+        v
+    }
+
+    /// 手元の Gemma 4 のファイルを、移さずにそのまま使う。
+    fn choose_text(&mut self, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: false, prompt: None });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(p))) = rx.await {
+                this.update(cx, |this, cx| {
+                    let ok = p[0].file_name().is_some_and(|n| models::kind_of(&n.to_string_lossy()) == Some(ModelKind::Text));
+                    if ok {
+                        this.changed("text", &p[0].to_string_lossy(), cx);
+                    } else {
+                        this.studio.update(cx, |s, _| s.say_error(tr("Gemma 4 の GGUF ファイルを選んでください")));
+                    }
+                })
+                .ok();
+            }
+        })
+        .detach();
     }
 
     fn choose_dir(&mut self, d: Dir, cx: &mut Context<Self>) {
@@ -202,7 +254,16 @@ impl SettingsView {
     fn render_models(&self, cx: &Context<Self>) -> Div {
         let s = self.studio.read(cx);
         let tier = s.tier();
-        let (need, extra) = (tier.required(), tier.optional());
+        let (mut need, extra) = (tier.required(), tier.optional());
+        // Gemma 4 は、選んだ大きさのものを必須として数える
+        let chosen = &s.settings.text_model;
+        if !chosen.is_empty() {
+            let auto = tier.file(Role::Text);
+            need.retain(|n| *n != auto);
+            if models::catalog().iter().any(|e| e.name == *chosen) {
+                need.push(chosen.clone());
+            }
+        }
         let list = s.downloads.lock().unwrap().clone();
         let busy = list.iter().any(|d| !d.finished && d.error.is_none());
         let have = |n: &str| s.local.iter().any(|m| m.name == n);
@@ -264,6 +325,11 @@ impl SettingsView {
                     }))
                 }))
             })
+            .child(
+                row("日本語の説明と作詞")
+                    .child(div().flex_1().min_w_0().child(self.picks["text"].clone()))
+                    .child(ui::button("text-file", "ファイルを選ぶ", Kind::Outline).on_click(cx.listener(|this, _, _, cx| this.choose_text(cx)))),
+            )
             .when(!missing.is_empty() && !busy, |d| {
                 d.child(div().flex().child(ui::button("get-all", "必要なモデルをまとめて取得", Kind::Primary).on_click(cx.listener(move |this, _, _, cx| {
                     let m = missing.clone();

@@ -536,3 +536,20 @@ BPM・キー・拍子は付けない	Skip BPM, key and meter	不标注 BPM、调
 作った LoRA は、同じ大きさ(XL か無印か)のモデルでだけ使えます	The LoRA works only with models of the same size (XL or not)	LoRA 仅可用于相同大小（XL 或普通）的模型
 この行は歌われていないようです。長さを延ばすか、行を減らしてみてください	This line does not seem to be sung. Try a longer song or fewer lines	这一行似乎没有被演唱，请延长歌曲或减少行数
 この長さで歌えるのは {} 行くらいです。多いと、飛ばされる行が出ます	About {} lines fit in this length. Extra lines may be skipped	此长度大约可演唱 {} 行，过多时可能会被跳过
+秒数	Seconds	秒数
+自動(歌詞を全部歌う)	Auto (sing every line)	自动（唱完全部歌词）
+秒数を決める	Set seconds	指定秒数
+説明に合わせて、モデルが長さを決めます	The model picks a length that suits the prompt	由模型根据描述决定长度
+書いた歌詞を全部歌える長さにします。歌い残しがあれば、少し長くして作り直します	Long enough to sing all the lyrics it writes. If a line is missed, it tries again a little longer	长度足以唱完所写的歌词。若有漏唱，会稍微加长后重做
+この歌詞なら {} くらいです。歌い残しがあれば、少し長くして作り直します	About {} for these lyrics. If a line is missed, it tries again a little longer	这些歌词大约需要 {}。若有漏唱，会稍微加长后重做
+GPU に合わせて自動({})	Automatic for the GPU ({})	根据 GPU 自动（{}）
+いちばん軽い。英訳向き	Lightest, fine for translation	最轻，适合翻译
+軽くて、作詞もそこそこ	Light, decent lyrics	轻量，作词尚可
+作詞が上手。ふだんはこれ	Good lyrics, the usual choice	擅长作词，常用之选
+12B より上手で、大きさのわりに速い	Better than 12B, fast for its size	优于 12B，相对体积较快
+いちばん上手だが、遅い	Best but slow	最佳但较慢
+この GPU に収まらず遅い	too big for this GPU, slow	超出此 GPU 显存，较慢
+日本語の説明と作詞	Translation and lyrics	翻译与作词
+ファイルを選ぶ	Choose a file	选择文件
+Gemma 4 の GGUF ファイルを選んでください	Choose a Gemma 4 GGUF file	请选择 Gemma 4 的 GGUF 文件
+説明に書かれたとおり、{} にします	{}, as asked in the prompt	按描述设为 {}

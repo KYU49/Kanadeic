@@ -8,8 +8,14 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 const REPO: &str = "https://huggingface.co/Serveurperso/ACE-Step-1.5-GGUF/resolve/main/";
-/// 翻訳と作詞に使う Qwen3(Apache 2.0)の配布元
-const REPO_TEXT: &str = "https://huggingface.co/Qwen/Qwen3-4B-GGUF/resolve/main/";
+
+/// 配布元の URL。翻訳と作詞に使う Gemma 4(Apache 2.0)は、大きさごとに置き場が分かれている。
+fn url(name: &str) -> String {
+    match name.split_once("-UD-") {
+        Some((repo, _)) if kind_of(name) == Some(Kind::Text) => format!("https://huggingface.co/unsloth/{repo}-GGUF/resolve/main/{name}"),
+        _ => format!("{REPO}{name}"),
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -44,16 +50,19 @@ pub fn catalog() -> &'static [Entry] {
 
 pub fn kind_of(name: &str) -> Option<Kind> {
     let n = name.to_lowercase();
-    if !n.ends_with(".gguf") {
+    // 画像用の部品(mmproj)や先読み用の部品(mtp)は、単体では使えない
+    if !n.ends_with(".gguf") || n.starts_with("mmproj") || n.starts_with("mtp-") || n.contains("assistant") {
         None
+    } else if n.contains("gemma-4") || n.contains("gemma4") {
+        Some(Kind::Text)
     } else if n.contains("vae") {
         Some(Kind::Vae)
     } else if n.contains("embedding") {
         Some(Kind::TextEnc)
-    } else if n.starts_with("qwen3-") {
-        Some(Kind::Text)
     } else if n.contains("-lm-") {
         Some(Kind::Lm)
+    } else if n.starts_with("qwen") {
+        None
     } else {
         Some(Kind::Dit)
     }
@@ -146,7 +155,7 @@ pub fn download(entry: &Entry, dir: &Path, cancel: &AtomicBool, mut progress: im
 }
 
 fn fetch(e: &Entry, part: &Path, have: u64, cancel: &AtomicBool, progress: &mut impl FnMut(u64, u64)) -> Result<()> {
-    let mut req = ureq::get(format!("{}{}", if kind_of(&e.name) == Some(Kind::Text) { REPO_TEXT } else { REPO }, e.name));
+    let mut req = ureq::get(url(&e.name));
     if have > 0 {
         req = req.header("Range", format!("bytes={have}-"));
     }

@@ -67,18 +67,33 @@ pub struct Tier {
     pub xl: bool,
     pub lm: &'static str,
     pub lm_fast: &'static str,
+    /// 英訳と作詞に使う Gemma 4(音のモデルとは入れ替わりで載るので、VRAM を丸ごと使える)
+    pub text: &'static str,
     /// 一度に作れる曲数の目安
     pub batch: usize,
 }
 
 pub const TIERS: &[Tier] = &[
-    Tier { id: "22GB", min_gb: 21.5, dit_quant: "BF16", xl: true, lm: "4B-Q8_0", lm_fast: "1.7B-Q8_0", batch: 4 },
-    Tier { id: "12GB", min_gb: 11.0, dit_quant: "Q8_0", xl: true, lm: "4B-Q8_0", lm_fast: "1.7B-Q8_0", batch: 2 },
-    Tier { id: "10GB", min_gb: 9.0, dit_quant: "Q6_K", xl: true, lm: "4B-Q6_K", lm_fast: "1.7B-Q8_0", batch: 1 },
-    Tier { id: "8GB", min_gb: 7.0, dit_quant: "Q4_K_M", xl: true, lm: "1.7B-Q8_0", lm_fast: "1.7B-Q8_0", batch: 1 },
-    Tier { id: "6GB", min_gb: 5.0, dit_quant: "Q8_0", xl: false, lm: "1.7B-Q8_0", lm_fast: "0.6B-Q8_0", batch: 1 },
-    Tier { id: "4GB", min_gb: 0.0, dit_quant: "Q4_K_M", xl: false, lm: "0.6B-Q8_0", lm_fast: "0.6B-Q8_0", batch: 1 },
+    Tier { id: "22GB", min_gb: 21.5, dit_quant: "BF16", xl: true, lm: "4B-Q8_0", lm_fast: "1.7B-Q8_0", text: "26B-A4B", batch: 4 },
+    Tier { id: "12GB", min_gb: 11.0, dit_quant: "Q8_0", xl: true, lm: "4B-Q8_0", lm_fast: "1.7B-Q8_0", text: "12B", batch: 2 },
+    Tier { id: "10GB", min_gb: 9.0, dit_quant: "Q6_K", xl: true, lm: "4B-Q6_K", lm_fast: "1.7B-Q8_0", text: "12B", batch: 1 },
+    Tier { id: "8GB", min_gb: 7.0, dit_quant: "Q4_K_M", xl: true, lm: "1.7B-Q8_0", lm_fast: "1.7B-Q8_0", text: "E4B", batch: 1 },
+    Tier { id: "6GB", min_gb: 5.0, dit_quant: "Q8_0", xl: false, lm: "1.7B-Q8_0", lm_fast: "0.6B-Q8_0", text: "E4B", batch: 1 },
+    Tier { id: "4GB", min_gb: 0.0, dit_quant: "Q4_K_M", xl: false, lm: "0.6B-Q8_0", lm_fast: "0.6B-Q8_0", text: "E2B", batch: 1 },
 ];
+
+/// 選べる Gemma 4。(大きさ, 全部載せるのに要る VRAM の目安 GB, 一言)
+pub const TEXTS: &[(&str, f32, &str)] = &[
+    ("E2B", 4.0, "いちばん軽い。英訳向き"),
+    ("E4B", 6.0, "軽くて、作詞もそこそこ"),
+    ("12B", 9.0, "作詞が上手。ふだんはこれ"),
+    ("26B-A4B", 18.0, "12B より上手で、大きさのわりに速い"),
+    ("31B", 21.5, "いちばん上手だが、遅い"),
+];
+
+pub fn text_file(size: &str) -> String {
+    format!("gemma-4-{size}-it-qat-UD-Q4_K_XL.gguf")
+}
 
 /// 手動指定(id)があればそれを、無ければ GPU から階層を選ぶ。
 pub fn tier(gpu: Option<&Gpu>, manual: &str) -> &'static Tier {
@@ -106,7 +121,7 @@ impl Tier {
             Role::LmFast => format!("acestep-5Hz-lm-{}.gguf", self.lm_fast),
             Role::TextEnc => "Qwen3-Embedding-0.6B-Q8_0.gguf".into(),
             Role::Vae => "vae-BF16.gguf".into(),
-            Role::Text => "Qwen3-4B-Q4_K_M.gguf".into(),
+            Role::Text => text_file(self.text),
         }
     }
 
@@ -164,6 +179,10 @@ mod tests {
             for f in t.required().into_iter().chain(t.optional()) {
                 assert!(crate::models::catalog().iter().any(|m| m.name == f), "一覧に無い: {f}");
             }
+        }
+        for t in TEXTS {
+            let m = crate::models::catalog().iter().find(|m| m.name == text_file(t.0)).expect(t.0);
+            assert!(m.size as f32 / (1u64 << 30) as f32 + 1.0 < t.1, "{} の目安が小さすぎる", t.0);
         }
     }
 }
