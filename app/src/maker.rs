@@ -1,7 +1,8 @@
 //! 左の欄。何を作るかを選び、説明・歌詞・品質などを決めて「作る」。
+//! 「曲づくり」と「編集」で 1 つずつ持ち、入力も別々に覚える。
 
 use crate::lang::{tr, trf};
-use crate::studio::{Assist, Event, Sound, Studio, Work};
+use crate::studio::{Assist, Event, Side, Sound, Studio, Target, Work};
 use crate::ui::{self, Changed, Kind, Num, NumSpec, Pick, spec};
 use crate::{ime, theme};
 use gpui::{prelude::*, *};
@@ -39,22 +40,41 @@ enum Slot {
     Reference,
 }
 
+/// 1 つの作業の書きかけ。
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Desk {
+    form: Form,
+    source: Option<String>,
+    refs: Vec<String>,
+    /// 範囲から自動で入れた歌詞(手を入れたかの見分け)
+    filled: String,
+}
+
+/// 覚えておく書きかけの数。
+const DESKS: usize = 24;
+
 /// Form のほかに、次に開いたときまで覚えておくもの。
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 struct Kept {
     source: Option<String>,
     refs: Vec<String>,
-    /// 作業ごとに書きかけの (説明, 歌詞) を取っておく
-    drafts: HashMap<String, (String, String)>,
-    /// 範囲から自動で入れた歌詞(手を入れたかの見分け)
     filled: String,
+    /// 「編集」で直している曲
+    song: String,
+    /// ほかの作業の書きかけ。「編集」では曲ごとにも分ける(古い順)
+    desks: Vec<(String, Desk)>,
+    /// 以前の版の書きかけ (説明, 歌詞)
+    #[serde(skip_serializing)]
+    drafts: HashMap<String, (String, String)>,
     open: HashMap<String, bool>,
     tag_group: usize,
 }
 
 pub struct Maker {
     studio: Entity<Studio>,
+    side: Side,
     pub f: Form,
     nums: HashMap<&'static str, Entity<Num>>,
     inputs: HashMap<&'static str, Entity<InputState>>,
@@ -65,6 +85,8 @@ pub struct Maker {
     /// 終わるたびに同じ設定で作り続ける
     endless: bool,
     preparing: bool,
+    /// 欄をまるごと入れ替える前の入力
+    before: Option<Desk>,
     resync: bool,
     listed: (usize, usize),
     _subs: Vec<Subscription>,
@@ -181,26 +203,50 @@ fn pairs(v: &[(&str, &str)]) -> Vec<(String, String)> {
     v.iter().map(|(a, b)| (a.to_string(), tr(b).to_string())).collect()
 }
 
+/// 覚えておくときの名前。
+fn kept_key(side: Side) -> &'static str {
+    match side {
+        Side::Make => "maker",
+        Side::Fix => "fixer",
+    }
+}
+
 fn group_of(t: Task) -> usize {
     match t {
         Task::New => 0,
-        Task::Cover | Task::Remix | Task::Extend | Task::Repaint | Task::Restyle => 1,
+        Task::Cover | Task::Remix | Task::Extend => 1,
         _ => 2,
     }
 }
 
 const GROUPS: [&[Task]; 3] = [
     &[Task::New],
-    &[Task::Cover, Task::Remix, Task::Extend, Task::Repaint, Task::Restyle],
-    &[Task::Complete, Task::AddPart, Task::Extract],
+    &[Task::Cover, Task::Remix, Task::Extend],
+    &[Task::Complete, Task::Extract],
 ];
 
+/// 「編集」でできる作業。
+const FIXES: &[Task] = &[Task::Repaint, Task::Restyle, Task::AddPart];
+
 impl Maker {
-    pub fn new(studio: Entity<Studio>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let mut f: Form = serde_json::from_value(studio.read(cx).settings.form.clone()).unwrap_or_default();
+    pub fn new(studio: Entity<Studio>, side: Side, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut f: Form = match side {
+            Side::Make => serde_json::from_value(studio.read(cx).settings.form.clone()).unwrap_or_default(),
+            Side::Fix if studio.read(cx).settings.view.contains_key("fix-form") => studio.read(cx).kept("fix-form"),
+            Side::Fix => Form { task: FIXES[0], count: 1.0, ..Default::default() },
+        };
         // 範囲は、編集画面が開き直したときに入る
         f.range = None;
-        let mut k: Kept = studio.read(cx).kept("maker");
+        let mut k: Kept = studio.read(cx).kept(kept_key(side));
+        // 以前の版の書きかけを引き継ぐ
+        for (label, (caption, lyrics)) in std::mem::take(&mut k.drafts) {
+            if let Some(t) = Task::ALL.into_iter().find(|t| t.label() == label && *t != f.task && Side::of(*t) == side) {
+                k.desks.push((label, Desk { form: Form { caption, lyrics, ..f.blank(t, false) }, source: k.source.clone(), refs: k.refs.clone(), filled: String::new() }));
+            }
+        }
+        if Side::of(f.task) != side {
+            f = k.desks.iter().position(|d| d.0 == Task::New.label()).map_or_else(|| f.blank(Task::New, true), |i| k.desks.remove(i).1.form);
+        }
         {
             // 消した曲は外す
             let s = studio.read(cx);
@@ -297,8 +343,8 @@ impl Maker {
             cx.notify();
         }));
         subs.push(cx.subscribe(&studio, |this: &mut Self, _, e: &Event, cx| match e {
-            Event::Drafted(kind, r) => this.drafted(*kind, r, cx),
-            Event::Coded(c) => {
+            Event::Drafted(side, kind, r) if *side == this.side => this.drafted(*kind, r, cx),
+            Event::Coded(side, c) if *side == this.side => {
                 this.f.adv.codes = c.clone();
                 this.resync = true;
                 this.touched(cx);
@@ -318,6 +364,7 @@ impl Maker {
         }));
         Self {
             studio,
+            side,
             f,
             nums,
             inputs,
@@ -327,6 +374,7 @@ impl Maker {
             live: None,
             endless: false,
             preparing: false,
+            before: None,
             resync: true,
             listed: (0, 0),
             _subs: subs,
@@ -337,9 +385,13 @@ impl Maker {
     fn touched(&mut self, cx: &mut Context<Self>) {
         let v = serde_json::to_value(&self.f).unwrap_or_default();
         self.studio.update(cx, |s, _| {
-            s.settings.form = v;
-            s.save_settings();
-            s.keep("maker", &self.k);
+            if self.side == Side::Fix {
+                s.keep("fix-form", v);
+            } else if s.settings.form != v {
+                s.settings.form = v;
+                s.save_settings();
+            }
+            s.keep(kept_key(self.side), &self.k);
         });
         cx.notify();
     }
@@ -420,14 +472,23 @@ impl Maker {
     /// 編集画面の曲と選択範囲が変わった。
     pub fn set_live(&mut self, live: Option<Live>, cx: &mut Context<Self>) {
         self.live = live;
+        let mut turned = false;
+        if let Some(l) = self.live.as_ref().filter(|_| self.side == Side::Fix) {
+            // 「編集」の相手は、いつも開いている曲
+            let id = l.id.clone();
+            if id != self.k.song {
+                self.turn(self.f.task, Some(id.clone()), cx);
+                turned = true;
+            }
+            self.k.source = Some(id);
+        }
         // 元の曲がまだ空なら、開いた曲を入れておく
         if self.k.source.is_none() && self.f.task.needs_source() && self.live.is_some() {
             self.k.source = self.live.as_ref().map(|l| l.id.clone());
-            self.fill_lyrics();
             self.resync = true;
         }
         let range = self.live_range();
-        if range != self.f.range {
+        if range != self.f.range || turned {
             self.f.range = range;
             self.fill_lyrics();
         }
@@ -454,14 +515,78 @@ impl Maker {
         self.resync = true;
     }
 
+    fn desk(&self) -> Desk {
+        Desk { form: Form { range: None, ..self.f.clone() }, source: self.k.source.clone(), refs: self.k.refs.clone(), filled: self.k.filled.clone() }
+    }
+
+    /// 書きかけをしまう引き出しの名前。
+    fn drawer(&self) -> String {
+        match self.side {
+            Side::Make => self.f.task.label().into(),
+            Side::Fix => format!("{}/{}", self.f.task.label(), self.k.song),
+        }
+    }
+
+    /// 今の入力をしまい、別の作業(song があれば別の曲)の書きかけを出す。初めてなら好みだけを引き継ぐ。
+    fn turn(&mut self, t: Task, song: Option<String>, cx: &mut Context<Self>) {
+        let (name, desk, other) = (self.drawer(), self.desk(), song.is_some());
+        self.before = None;
+        self.k.desks.retain(|d| d.0 != name);
+        // 「編集」では、何も書いていない曲の分は取っておかない
+        let mut plain = desk.form.clone();
+        if plain.lyrics == desk.filled {
+            plain.lyrics.clear();
+        }
+        if self.side == Side::Make || (!self.k.song.is_empty() && (plain != plain.blank(plain.task, true) || !desk.refs.is_empty())) {
+            self.k.desks.push((name, desk));
+            let n = self.k.desks.len();
+            self.k.desks.drain(..n.saturating_sub(DESKS));
+        }
+        if let Some(id) = song {
+            self.k.song = id;
+        }
+        self.f.task = t;
+        let name = self.drawer();
+        match self.k.desks.iter().position(|d| d.0 == name) {
+            Some(i) => self.put(self.k.desks[i].1.clone(), cx),
+            None => {
+                self.f = self.f.blank(t, other);
+                self.k.filled.clear();
+                if other {
+                    self.k.refs.clear();
+                }
+            }
+        }
+        self.resync = true;
+    }
+
+    /// しまっておいた入力を欄に出す。消した曲は外す。
+    fn put(&mut self, d: Desk, cx: &App) {
+        let s = self.studio.read(cx);
+        self.f = Form { task: self.f.task, ..d.form };
+        self.k.filled = d.filled;
+        self.k.refs = d.refs.into_iter().filter(|id| s.song(id).is_some()).collect();
+        if self.side == Side::Make {
+            self.k.source = d.source.filter(|id| s.song(id).is_some());
+        }
+    }
+
+    /// 入れ替える前の入力に戻す。もう一度呼べば、また入れ替わる。
+    fn put_back(&mut self, cx: &mut Context<Self>) {
+        if let Some(d) = self.before.take() {
+            self.before = Some(self.desk());
+            self.put(d, cx);
+            self.f.range = self.live_range();
+            self.resync = true;
+            self.touched(cx);
+        }
+    }
+
     pub fn set_task(&mut self, t: Task, cx: &mut Context<Self>) {
         if t == self.f.task {
             return;
         }
-        // 書きかけの文は作業ごとに分けておき、戻ったときに元どおりにする
-        self.k.drafts.insert(self.f.task.label().into(), (self.f.caption.clone(), self.f.lyrics.clone()));
-        (self.f.caption, self.f.lyrics) = self.k.drafts.get(t.label()).cloned().unwrap_or_default();
-        self.f.task = t;
+        self.turn(t, None, cx);
         if t.needs_source() && self.k.source.is_none() {
             self.k.source = self.live.as_ref().map(|l| l.id.clone());
         }
@@ -479,12 +604,18 @@ impl Maker {
     /// 曲を指定して、この作業を始められる状態にする。
     pub fn begin(&mut self, t: Task, song: &str, cx: &mut Context<Self>) {
         self.set_task(t, cx);
+        if self.k.source.as_deref().is_some_and(|s| s != song) {
+            self.before = Some(self.desk());
+        }
         self.set_source(Some(song.into()), cx);
     }
 
     /// 曲の作り方をそのまま欄に戻す。
     pub fn restore(&mut self, song: &Song, cx: &mut Context<Self>) {
-        self.set_task(Task::New, cx);
+        if self.side == Side::Make {
+            self.set_task(Task::New, cx);
+        }
+        self.before = Some(self.desk());
         self.f.restore(&song.request);
         if !song.prompt.is_empty() {
             self.f.caption = song.prompt.clone();
@@ -520,6 +651,7 @@ impl Maker {
     }
 
     fn assist(&mut self, kind: Assist, cx: &mut Context<Self>) {
+        let side = self.side;
         let models = self.studio.read(cx).models();
         let writer = models.pick(kanadeic_core::gpu::Role::Text).ok();
         let r = self.f.assist(&models, if kind == Assist::Draft { "inspire" } else { "format" });
@@ -531,7 +663,7 @@ impl Maker {
                     Assist::Lyrics => "歌詞を整える",
                     Assist::Read => "音声コードを読み取る",
                 };
-                s.submit(tr(t), Work::Assist { kind, req: Box::new(req), writer }, cx)
+                s.submit(tr(t), Work::Assist { side, kind, req: Box::new(req), writer }, cx)
             }
             Err(e) => s.say_error(tr(&format!("{e:#}"))),
         });
@@ -539,7 +671,7 @@ impl Maker {
 
     /// 音を音声コードに変えて欄に入れる。None なら開いている曲、あればそのファイル。
     fn encode(&mut self, file: Option<PathBuf>, cx: &mut Context<Self>) {
-        let live = self.live.clone();
+        let (live, side) = (self.live.clone(), self.side);
         self.studio.update(cx, |s, cx| {
             let from = match (file, live) {
                 (Some(p), _) => Sound::File(p),
@@ -547,7 +679,7 @@ impl Maker {
                 (None, None) => return s.say_error(tr("先に曲を開いてください")),
             };
             match s.models().reader() {
-                Ok(r) => s.submit(tr("音声コードに変換"), Work::Encode { from, models: Box::new(r) }, cx),
+                Ok(r) => s.submit(tr("音声コードに変換"), Work::Encode { side, from, models: Box::new(r) }, cx),
                 Err(e) => s.say_error(tr(&format!("{e:#}"))),
             }
         });
@@ -565,7 +697,7 @@ impl Maker {
 
     /// 音声コードだけから、説明・歌詞・テンポなどを読み取る。
     fn read_codes(&mut self, cx: &mut Context<Self>) {
-        let codes = self.f.adv.codes.trim().to_string();
+        let (codes, side) = (self.f.adv.codes.trim().to_string(), self.side);
         self.studio.update(cx, |s, cx| {
             if codes.is_empty() {
                 return s.say_error(tr("先に音声コードを入れてください"));
@@ -573,7 +705,7 @@ impl Maker {
             match s.models().reader() {
                 Ok(r) => {
                     let req = Request { audio_codes: codes, ..r };
-                    s.submit(tr("音声コードを読み取る"), Work::Assist { kind: Assist::Read, req: Box::new(req), writer: None }, cx)
+                    s.submit(tr("音声コードを読み取る"), Work::Assist { side, kind: Assist::Read, req: Box::new(req), writer: None }, cx)
                 }
                 Err(e) => s.say_error(tr(&format!("{e:#}"))),
             }
@@ -639,8 +771,7 @@ impl Maker {
         let song = self.k.source.as_ref().filter(|_| f.task.needs_source()).and_then(|id| self.studio.read(cx).song(id).cloned());
         let live = self.live.clone().filter(|l| Some(&l.id) == self.k.source.as_ref() && f.task.needs_source());
         let refs = self.k.refs.clone();
-        // 開いている曲の一部を直すときだけ、結果をその曲へ戻す
-        let edit = live.as_ref().filter(|_| f.task.uses_range() && f.apply).map(|l| l.id.clone());
+        let variant = f.task.uses_range() && f.apply;
         let mut title = f.task.label().to_string();
         if let Some(s) = &song {
             title = format!("{}: {}", tr(&title), s.title);
@@ -650,13 +781,11 @@ impl Maker {
         } else if !f.title.is_empty() {
             title = f.title.clone();
         }
-        let (f, is_new) = {
-            let mut f = f;
-            // 新しい曲にするなら、反映の指定は使わない
-            f.apply = edit.is_some();
-            let is_new = f.task == Task::New;
-            (f, is_new)
-        };
+        // 作り続ける間は、聴いているものを勝手に替えない
+        let pick = !self.endless;
+        let title: SharedString = if f.task == Task::New { tr(&title) } else { title.into() };
+        let target = song.as_ref().map(|s| Target { song: s.id.clone(), range: f.range, fix: variant });
+        let prep = self.studio.update(cx, |s, cx| s.begin_prep(title.clone(), target, cx));
         self.preparing = true;
         let work = cx.background_spawn(async move {
             let src = match song {
@@ -670,11 +799,9 @@ impl Maker {
             let r = work.await;
             this.update(cx, |this, cx| {
                 this.preparing = false;
+                this.studio.update(cx, |s, cx| s.end_prep(prep, cx));
                 match r {
-                    Ok(plan) => this.studio.update(cx, |s, cx| {
-                        let t = if is_new { tr(&title) } else { title.into() };
-                        s.submit(t, Work::Make { plan: Box::new(plan), edit }, cx)
-                    }),
+                    Ok(plan) => this.studio.update(cx, |s, cx| s.submit(title, Work::Make { plan: Box::new(plan), variant, pick }, cx)),
                     Err(e) => {
                         this.endless = false;
                         this.studio.update(cx, |s, cx| {
@@ -731,7 +858,11 @@ impl Maker {
             }
         } else if has("effort") {
             if let Ok(f) = serde_json::from_value::<Form>(v) {
-                self.f = Form { range: None, ..f };
+                if Side::of(f.task) == self.side {
+                    self.set_task(f.task, cx);
+                }
+                self.before = Some(self.desk());
+                self.f = Form { task: self.f.task, range: self.f.range, ..f };
                 self.resync = true;
                 return self.touched(cx);
             }
@@ -810,7 +941,6 @@ impl Maker {
     }
 
     fn render_source(&self, cx: &Context<Self>) -> Stateful<Div> {
-        let total = self.k.source.as_ref().and_then(|id| self.studio.read(cx).song(id)).map(|s| s.duration);
         self.drop_zone("source-drop", Slot::Source, cx)
             .child(ui::caption("元の曲"))
             .child(
@@ -820,12 +950,13 @@ impl Maker {
                     .child(div().flex_1().min_w_0().child(self.picks["source"].clone()))
                     .child(ui::icon_button("source-file", "folder-open", "ファイルから選ぶ").on_click(cx.listener(|this, _, _, cx| this.pick_files(Slot::Source, cx)))),
             )
-            .when(self.f.task.uses_range() && total.is_some(), |d| {
-                d.child(match self.f.range {
-                    Some((a, b)) => ui::hint(trf("範囲: {} 〜 {}", &[&ui::clock1(a), &ui::clock1(b)])),
-                    None => ui::label(if self.f.task == Task::Repaint { "範囲: 未選択" } else { "範囲: 曲全体" }).text_size(px(12.)).text_color(theme::muted()),
-                })
-            })
+    }
+
+    fn render_range(&self) -> Div {
+        match self.f.range {
+            Some((a, b)) => ui::hint(trf("範囲: {} 〜 {}", &[&ui::clock1(a), &ui::clock1(b)])),
+            None => ui::label(if self.f.task == Task::Repaint { "範囲: 未選択" } else { "範囲: 曲全体" }).text_size(px(12.)).text_color(theme::muted()),
+        }
     }
 
     fn render_caption(&self, cx: &Context<Self>) -> Div {
@@ -1024,6 +1155,10 @@ impl Maker {
             }))
     }
 
+    fn render_chips(&self, list: &'static [Task], cx: &Context<Self>) -> Div {
+        div().flex().flex_wrap().gap(px(5.)).children(list.iter().enumerate().map(|(i, t)| ui::chip(("task", i), t.label(), *t == self.f.task).on_click(cx.listener(move |this, _, _, cx| this.set_task(*t, cx)))))
+    }
+
     fn render_task(&self, cx: &Context<Self>) -> Div {
         let d = div().flex().flex_col().gap(px(4.));
         match self.f.task {
@@ -1152,8 +1287,8 @@ impl Maker {
             Err(e) => tr(&format!("{e:#}")),
         };
         let task = self.f.task;
-        let applies = task.uses_range() && self.live.as_ref().is_some_and(|l| Some(&l.id) == self.k.source.as_ref());
-        let label = match (self.preparing, applies && self.f.apply, task) {
+        let fix = self.side == Side::Fix;
+        let label = match (self.preparing, fix && self.f.apply, task) {
             (true, ..) => "準備中…",
             (_, true, Task::AddPart) => "この曲に足す",
             (_, true, _) => "この曲を直す",
@@ -1174,8 +1309,9 @@ impl Maker {
                 .ok();
             }))
             .child(ui::hint(note).truncate())
-            .when(applies, |d| d.child(self.toggle("apply", "結果をこの曲に反映する", self.f.apply, cx, |f, v| f.apply = v)))
-            .when(!(applies && self.f.apply), |d| d.child(self.num("count")).child(self.line("seed", "seeds")))
+            .when(fix, |d| d.child(self.toggle("apply", "この曲のバリアントにする", self.f.apply, cx, |f, v| f.apply = v)))
+            .child(self.num("count"))
+            .child(self.line("seed", "seeds"))
             .child(
                 div()
                     .flex()
@@ -1246,8 +1382,10 @@ impl Render for Maker {
             .flex_col()
             .gap(px(18.))
             .p(px(14.))
-            .child(
-                div()
+            .map(|d| if self.side == Side::Fix {
+                d.child(self.render_chips(FIXES, cx)).child(self.render_range())
+            } else {
+                d.child(div()
                     .flex()
                     .flex_col()
                     .gap(px(8.))
@@ -1259,13 +1397,9 @@ impl Render for Maker {
                         })
                         .ok();
                     }))
-                    .when(group > 0, |d| {
-                        d.child(div().flex().flex_wrap().gap(px(5.)).children(GROUPS[group].iter().enumerate().map(|(i, t)| {
-                            ui::chip(("task", i), t.label(), *t == task).on_click(cx.listener(move |this, _, _, cx| this.set_task(*t, cx)))
-                        })))
-                    }),
-            )
-            .when(task.needs_source(), |d| d.child(self.render_source(cx)))
+                    .when(group > 0, |d| d.child(self.render_chips(GROUPS[group], cx))))
+            })
+            .when(task.needs_source() && self.side == Side::Make, |d| d.child(self.render_source(cx)))
             .when(task == Task::Extend, |d| {
                 let me = cx.entity().downgrade();
                 d.child(ui::segments("extend-side", &[(false, "後ろに足す"), (true, "前に足す")], self.f.extend_before, move |v, _, cx| {
@@ -1279,13 +1413,13 @@ impl Render for Maker {
             .when(task == Task::Restyle, |d| {
                 d.child(self.toggle("flow", "元の流れをよく保つ", self.f.restyle_flow, cx, |f, v| f.restyle_flow = v))
             })
-            .when(group == 2, |d| d.child(self.render_tracks(cx)))
+            .when(matches!(task, Task::Complete | Task::AddPart | Task::Extract), |d| d.child(self.render_tracks(cx)))
             .when(matches!(task, Task::Cover | Task::Remix | Task::Repaint | Task::Extend | Task::Restyle), |d| d.child(self.render_task(cx)))
             .when(task != Task::Extract, |d| d.child(self.render_caption(cx)).child(self.render_voice(cx)))
             .when(task.uses_lyrics() && self.f.voice != Voice::None, |d| d.child(self.render_lyrics(cx)))
             .when(task == Task::New, |d| d.child(self.render_length(cx)))
             .when(task != Task::Extract, |d| d.child(self.render_refs(cx)))
-            .child(ui::field("曲名", ui::input(&self.inputs["title"])))
+            .when(self.side == Side::Make || !self.f.apply, |d| d.child(ui::field("曲名", ui::input(&self.inputs["title"]))))
             .child(self.render_folds(cx))
             .child(
                 div()
@@ -1294,11 +1428,14 @@ impl Render for Maker {
                     .child(ui::button("save-form", "設定を保存", Kind::Outline).on_click(cx.listener(|this, _, _, cx| this.save_file(cx))))
                     .child(ui::button("load-form", "読み込む", Kind::Outline).on_click(cx.listener(|this, _, _, cx| this.load_file(cx))))
                     .child(ui::button("reset-form", "最初に戻す", Kind::Quiet).on_click(cx.listener(|this, _, _, cx| {
-                        this.f = Form { task: this.f.task, range: this.f.range, ..Default::default() };
+                        let count = if this.side == Side::Fix { 1.0 } else { Form::default().count };
+                        this.before = Some(this.desk());
+                        this.f = Form { task: this.f.task, range: this.f.range, count, ..Default::default() };
                         this.k.refs.clear();
                         this.resync = true;
                         this.touched(cx);
-                    }))),
+                    })))
+                    .when(self.before.is_some(), |d| d.child(ui::button("put-back", "前の入力に戻す", Kind::Quiet).on_click(cx.listener(|this, _, _, cx| this.put_back(cx))))),
             );
         div()
             .size_full()

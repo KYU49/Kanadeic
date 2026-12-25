@@ -1,23 +1,24 @@
 //! 1 曲を開いて直す画面。波形、区間と歌詞の帯、編集の道具、曲の情報。
 
 use crate::lang::{tr, trf};
+use crate::list::job_cards;
 use crate::maker::Live;
-use crate::studio::{Event, Studio};
+use crate::studio::{Event, Fixed, Studio};
 use crate::ui::{self, Kind, Num, NumSpec, spec};
 use crate::theme;
 use gpui::{prelude::*, *};
 use gpui_component::{input::{InputEvent, InputState}, scroll::ScrollableElement};
-use kanadeic_core::edit::{Curve, Doc, History, Range, samples};
-use kanadeic_core::form::{Splice, Task};
-use kanadeic_core::generate::{self, Output};
+use kanadeic_core::edit::{Curve, Doc, History, Range, Section, Spot, Take, samples};
+use kanadeic_core::form::Task;
+use kanadeic_core::generate;
 use kanadeic_core::library::Song;
 use kanadeic_core::pcm::{Pcm, Peaks, RATE};
 use kanadeic_core::request::Request;
 use kanadeic_core::{align, export};
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 pub enum EditorEvent {
     /// 曲の状態か選択範囲が変わった
@@ -25,7 +26,8 @@ pub enum EditorEvent {
     Begin(Task, String),
     Reference(String),
     Restore(String),
-    Close,
+    /// 一覧へ戻る。曲は開いたまま
+    Leave,
 }
 
 impl EventEmitter<EditorEvent> for Editor {}
@@ -77,7 +79,19 @@ impl Open {
 pub struct Editor {
     studio: Entity<Studio>,
     open: Option<Open>,
-    loading: Option<String>,
+    /// 読み込んでいる曲(id と題名)
+    loading: Option<(String, String)>,
+    /// 書き込んでいる最中の曲。終わるまで読まない
+    writing: Vec<String>,
+    /// 曲ごとの、最後に書き込んだ保存の番号。続けて保存したとき、古い方で上書きしないため
+    saves: Arc<Mutex<HashMap<String, usize>>>,
+    save_seq: usize,
+    /// loading の曲が書き込み中なので、終わったら読む(選ぶ範囲)
+    waiting: Option<Option<Range>>,
+    /// 届いたが、まだ曲に加えていない直しの結果
+    arrived: VecDeque<Arc<Fixed>>,
+    /// 今、開いている曲に加えている結果
+    landing: Option<Arc<Fixed>>,
     seq: u64,
     /// 見えている範囲(サンプル)
     view: (f64, f64),
@@ -94,6 +108,8 @@ pub struct Editor {
     wave: Rc<Cell<Bounds<Pixels>>>,
     mini: Rc<Cell<Bounds<Pixels>>>,
     menu: Option<Point<Pixels>>,
+    /// 開いているバリアントのメニュー(位置と、何番目の範囲か)
+    spot: Option<(Point<Pixels>, usize)>,
     _subs: Vec<Subscription>,
 }
 
@@ -134,12 +150,21 @@ impl Editor {
         let note = cx.new(|cx| InputState::new(window, cx).placeholder(tr("ひとことメモ")));
         let _subs = vec![
             cx.observe(&studio, |this: &mut Self, _, cx| {
+                // 開いている曲が一覧で消されたら、閉じる
+                let gone = |o: &Open| this.studio.read(cx).song(&o.song.id).is_none();
+                if this.loading.is_none() && this.open.as_ref().is_some_and(gone) {
+                    this.drop_edits();
+                    this.close(cx);
+                }
                 this.follow(cx);
                 cx.notify();
             }),
             cx.subscribe(&studio, |this: &mut Self, _, e: &Event, cx| match e {
                 Event::Changed(id) => this.refresh(id, cx),
-                Event::Edit { song, out, splice, base_len } => this.receive(song, out, *splice, *base_len, cx),
+                Event::Fixed(f) => {
+                    this.arrived.push_back(f.clone());
+                    this.settle(cx);
+                }
                 _ => {}
             }),
             cx.subscribe(&note, |this: &mut Self, _, e: &InputEvent, cx| {
@@ -152,6 +177,12 @@ impl Editor {
             studio,
             open: None,
             loading: None,
+            writing: vec![],
+            saves: Default::default(),
+            save_seq: 0,
+            waiting: None,
+            arrived: VecDeque::new(),
+            landing: None,
             seq: 0,
             view: (0., 1.),
             sel: None,
@@ -167,6 +198,7 @@ impl Editor {
             wave: Default::default(),
             mini: Default::default(),
             menu: None,
+            spot: None,
             _subs,
         };
         // 前に開いていた曲と範囲から始める
@@ -216,7 +248,11 @@ impl Editor {
 
     fn open_at(&mut self, id: &str, sel: Option<Range>, cx: &mut Context<Self>) {
         if self.open.as_ref().is_some_and(|o| o.song.id == id) {
-            return;
+            // ほかの曲を読み込んでいる途中なら、それをやめる
+            if self.loading.take().is_some() {
+                self.seq += 1;
+            }
+            return cx.notify();
         }
         self.keep_note(cx);
         // 直しかけの曲から移るときは、失わないように保存しておく
@@ -225,13 +261,24 @@ impl Editor {
         }
         let Some(song) = self.studio.read(cx).song(id).cloned() else { return };
         self.seq += 1;
+        self.loading = Some((song.id.clone(), song.title.clone()));
+        self.waiting = None;
+        if self.writing.contains(&song.id) {
+            self.waiting = Some(sel);
+        } else {
+            self.load(song, sel, cx);
+        }
+        cx.notify();
+    }
+
+    fn load(&mut self, song: Song, sel: Option<Range>, cx: &mut Context<Self>) {
         let seq = self.seq;
-        self.loading = Some(song.title.clone());
         let lib = self.studio.read(cx).library();
         let work = cx.background_spawn(async move {
-            let pcm = lib.load_audio(&song.id)?;
+            let doc = lib.load_doc(&song)?;
+            let pcm = doc.render();
             let peaks = Peaks::new(&pcm.0);
-            anyhow::Ok((song, pcm, peaks))
+            anyhow::Ok((song, doc, pcm, peaks))
         });
         cx.spawn(async move |this, cx| {
             let r = work.await;
@@ -241,21 +288,22 @@ impl Editor {
                 }
                 this.loading = None;
                 match r {
-                    Ok((song, pcm, peaks)) => {
-                        let doc = Doc::new(&pcm, song.lines.clone(), song.sections.clone());
+                    Ok((song, doc, pcm, peaks)) => {
                         this.view = (0., doc.len().max(1) as f64);
                         this.sel = sel.filter(|r| r.start < r.end && r.end <= doc.len());
                         this.tool = None;
+                        this.spot = None;
                         this.note_sync = true;
                         let id = song.id.clone();
                         this.studio.update(cx, |s, _| s.load_deck(&id, pcm.clone(), true));
                         this.open = Some(Open { song, hist: History::new(doc), pcm, peaks: Arc::new(peaks), depth: 0, saved: Some(0) });
                         this.apply_repeat(cx);
                         this.tell(cx);
+                        this.settle(cx);
                     }
                     Err(e) => {
                         this.studio.update(cx, |s, _| s.say_error(format!("{e:#}")));
-                        cx.emit(EditorEvent::Close);
+                        cx.emit(EditorEvent::Leave);
                     }
                 }
                 cx.notify();
@@ -263,18 +311,120 @@ impl Editor {
             .ok();
         })
         .detach();
-        cx.notify();
+    }
+
+    /// 曲のファイルを書き終えた。それを待っていた読み込みと、届いている結果を進める。
+    fn written(&mut self, id: &str, cx: &mut Context<Self>) {
+        if let Some(i) = self.writing.iter().position(|w| w == id) {
+            self.writing.remove(i);
+        }
+        if let Some(l) = self.loading.as_ref().filter(|l| !self.writing.contains(&l.0)).map(|l| l.0.clone())
+            && let Some(sel) = self.waiting.take()
+        {
+            match self.studio.read(cx).song(&l).cloned() {
+                Some(s) => self.load(s, sel, cx),
+                None => self.loading = None,
+            }
+        }
+        self.settle(cx);
+    }
+
+    /// 届いた直しの結果を 1 つ、元の曲にバリアントとして加える。開いていない曲なら裏で書き込む。
+    fn settle(&mut self, cx: &mut Context<Self>) {
+        let Some(f) = self.arrived.front().cloned() else { return };
+        if self.busy || self.writing.contains(&f.song) || self.loading.as_ref().is_some_and(|l| l.0 == f.song) {
+            return;
+        }
+        self.arrived.pop_front();
+        let Some(song) = self.studio.read(cx).song(&f.song).cloned() else { return self.apart(f, cx) };
+        let take = Take { origin: f.origin.clone(), caption: f.out.request.caption.clone(), ..Default::default() };
+        let title = song.title.clone();
+        if let Some(o) = self.open.as_ref().filter(|o| o.song.id == f.song) {
+            if o.hist.now.len() != f.base.len() {
+                return self.apart(f, cx);
+            }
+            // 聴いている途中なら、音は替えずに数だけ増やす
+            let pick = f.pick && !(self.mine(cx) && self.studio.read(cx).player.playing());
+            self.landing = Some(f.clone());
+            self.edit(None, move |d| generate::land(d, &f.out, f.splice, &take, pick), cx);
+        } else {
+            let (id, lib) = (f.song.clone(), self.studio.read(cx).library());
+            self.writing.push(id.clone());
+            let g = f.clone();
+            let work = cx.background_spawn(async move {
+                let mut song = song;
+                let doc = lib.load_doc(&song)?;
+                if doc.len() != g.base.len() {
+                    return anyhow::Ok(None);
+                }
+                let new = generate::land(&doc, &g.out, g.splice, &take, g.pick);
+                if !new.lines.is_empty() {
+                    song.request.lyrics = generate::lyrics_text(&new.lines, &new.sections);
+                }
+                lib.save_doc(&mut song, &new, &new.render())?;
+                Ok(Some(song))
+            });
+            cx.spawn(async move |this, cx| {
+                let r = work.await;
+                this.update(cx, |this, cx| {
+                    match r {
+                        Ok(Some(song)) => this.studio.update(cx, |s, cx| s.replace_song(song, cx)),
+                        Ok(None) => this.apart(f, cx),
+                        Err(e) => this.studio.update(cx, |s, _| s.say_error(trf("保存できません: {}", &[&format!("{e:#}")]))),
+                    }
+                    this.written(&id, cx);
+                })
+                .ok();
+            })
+            .detach();
+        }
+        self.studio.update(cx, |s, _| s.say(trf("「{}」にバリアントを足しました", &[&title])));
+    }
+
+    /// 作っている間に元の曲の長さが変わったときは、結果を別の曲として残す。
+    fn apart(&mut self, f: Arc<Fixed>, cx: &mut Context<Self>) {
+        let (title, lib) = {
+            let s = self.studio.read(cx);
+            (s.song(&f.song).map(|s| s.title.clone()).unwrap_or_default(), s.library())
+        };
+        let studio = self.studio.clone();
+        let work = cx.background_spawn(async move {
+            let d = generate::land(&f.base, &f.out, f.splice, &Take::default(), true);
+            let song = Song { title: format!("{title}({})", tr(&f.origin)), fresh: true, origin: f.origin.clone(), parent: Some(f.song.clone()), request: f.out.request.clone(), lines: d.lines.clone(), sections: d.sections.clone(), ..Default::default() };
+            lib.add(song, &d.render(), None)
+        });
+        cx.spawn(async move |_, cx| {
+            let r = work.await;
+            studio.update(cx, |s, cx| {
+                match r {
+                    Ok(x) => {
+                        s.songs.insert(0, x);
+                        s.say(tr("元の曲の長さが変わっていたので、結果を別の曲として保存しました"));
+                    }
+                    Err(e) => s.say_error(format!("{e:#}")),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Esc。小窓、範囲の順に閉じ、どちらも無ければ一覧へ戻る。
     pub fn escape(&mut self, cx: &mut Context<Self>) {
-        if self.menu.take().is_none() && self.tool.take().is_none() {
+        if self.menu.take().is_none() && self.spot.take().is_none() && self.tool.take().is_none() {
             if self.sel.is_none() {
-                return self.close(cx);
+                return cx.emit(EditorEvent::Leave);
             }
             self.select(None, cx);
         }
         cx.notify();
+    }
+
+    /// 保存していない編集を捨てる。
+    fn drop_edits(&mut self) {
+        if let Some(o) = &mut self.open {
+            o.saved = Some(o.depth);
+        }
     }
 
     pub fn close(&mut self, cx: &mut Context<Self>) {
@@ -448,8 +598,11 @@ impl Editor {
             let (d, pcm, peaks) = work.await;
             this.update(cx, |this, cx| {
                 this.busy = false;
+                let landed = this.landing.take();
                 if this.seq != seq {
-                    return;
+                    // 加えている間に別の曲へ移った。もう一度、裏で加える
+                    this.arrived.extend(landed);
+                    return this.settle(cx);
                 }
                 if d.is_empty() {
                     this.studio.update(cx, |s, _| s.say_error(tr("曲が空になるので、やめました")));
@@ -462,6 +615,10 @@ impl Editor {
                 o.hist.push(d);
                 o.depth += 1;
                 this.shown(pcm, Arc::new(peaks), sel, cx);
+                if landed.is_some() {
+                    this.save(cx);
+                }
+                this.settle(cx);
             })
             .ok();
         })
@@ -508,6 +665,7 @@ impl Editor {
                 if this.seq == seq {
                     this.shown(pcm, Arc::new(peaks), None, cx);
                 }
+                this.settle(cx);
             })
             .ok();
         })
@@ -575,31 +733,32 @@ impl Editor {
         let Some(o) = self.open.as_mut().filter(|o| !o.clean()) else { return };
         let mut song = o.song.clone();
         song.request = o.request();
-        song.lines = o.hist.now.lines.clone();
-        song.sections = o.hist.now.sections.clone();
         o.song = song.clone();
         o.saved = Some(o.depth);
-        let pcm = o.pcm.clone();
+        let (doc, pcm, id) = (o.hist.now.clone(), o.pcm.clone(), song.id.clone());
         let lib = self.studio.read(cx).library();
-        let work = cx.background_spawn(async move { lib.overwrite(&mut song, &pcm).map(|_| song) });
-        let studio = self.studio.clone();
-        cx.spawn(async move |_, cx| {
+        self.writing.push(id.clone());
+        self.save_seq += 1;
+        let (n, saves) = (self.save_seq, self.saves.clone());
+        let work = cx.background_spawn(async move {
+            let mut last = saves.lock().unwrap_or_else(|e| e.into_inner());
+            if last.get(&song.id).is_some_and(|l| *l > n) {
+                return anyhow::Ok(None);
+            }
+            lib.save_doc(&mut song, &doc, &pcm)?;
+            last.insert(song.id.clone(), n);
+            Ok(Some(song))
+        });
+        cx.spawn(async move |this, cx| {
             let r = work.await;
-            studio.update(cx, |s, cx| {
-                match r {
-                    Ok(song) => {
-                        let (id, lib) = (song.id.clone(), s.library());
-                        if let Some(o) = s.songs.iter_mut().find(|o| o.id == id) {
-                            *o = song.keeping(o);
-                            let _ = lib.save(o);
-                        }
-                        s.say(tr("保存しました"));
-                        cx.emit(Event::Changed(id));
-                    }
+            this.update(cx, |this, cx| {
+                this.studio.update(cx, |s, cx| match r {
+                    Ok(song) => song.into_iter().for_each(|x| s.replace_song(x, cx)),
                     Err(e) => s.say_error(trf("保存できません: {}", &[&format!("{e:#}")])),
-                }
-                cx.notify();
-            });
+                });
+                this.written(&id, cx);
+            })
+            .ok();
         })
         .detach();
         self.tell(cx);
@@ -675,47 +834,6 @@ impl Editor {
         }
         let t = o.song.title.clone();
         self.to_songs(vec![(0..at, format!("{t} (1)")), (at..n, format!("{t} (2)"))], cx);
-    }
-
-    /// 作り直しの結果が届いた。開いたままならはめ込み、違っていたら新しい曲として残す。
-    fn receive(&mut self, id: &str, out: &Output, splice: Option<Splice>, base_len: usize, cx: &mut Context<Self>) {
-        let fits = !self.busy && self.open.as_ref().is_some_and(|o| o.song.id == id && o.hist.now.len() == base_len);
-        if !fits {
-            let title = self.studio.read(cx).song(id).map(|s| s.title.clone()).unwrap_or_default();
-            let song = Song { title: trf("{} (作り直し)", &[&title]).to_string(), fresh: true, origin: "一部を作り直す".into(), parent: Some(id.into()), request: out.request.clone(), lines: out.lines.clone(), sections: out.sections.clone(), ..Default::default() };
-            let r = self.studio.read(cx).library().add(song, &out.pcm, None);
-            return self.studio.update(cx, |s, _| match r {
-                Ok(x) => {
-                    s.songs.insert(0, x);
-                    s.say(tr("元の曲が変わっていたので、結果を新しい曲として保存しました"));
-                }
-                Err(e) => s.say_error(format!("{e:#}")),
-            });
-        }
-        let (pcm, lines, sections) = (out.pcm.clone(), out.lines.clone(), out.sections.clone());
-        let caption = out.request.caption.clone();
-        let sel = splice.map(|s| samples(s.start)..samples(s.end));
-        if let Some(o) = &mut self.open
-            && o.song.request.caption.is_empty()
-        {
-            o.song.request.caption = caption;
-        }
-        self.edit(
-            Some(sel),
-            move |d| {
-                let mut n = match splice {
-                    Some(s) => s.apply(d, &pcm),
-                    None => d.replace(&(0..d.len()), &pcm.0, 0.0),
-                };
-                if !lines.is_empty() {
-                    n.lines = lines;
-                    n.sections = sections;
-                }
-                n
-            },
-            cx,
-        );
-        self.studio.update(cx, |s, _| s.say(tr("曲に反映しました。元に戻すこともできます")));
     }
 
     fn apply_tool(&mut self, t: Tool, cx: &mut Context<Self>) {
@@ -863,9 +981,12 @@ impl Editor {
                 .text_color(theme::muted())
                 .child(label)
         });
+        let spots = &o.hist.now.spots;
+        let same = |p: &Spot, s: &Section| (p.start - s.start).abs() < 0.3 && (p.end - s.end).abs() < 0.3;
         let sections = o.hist.now.sections.iter().enumerate().filter_map(|(i, s)| {
             let c = theme::section(align::kind(&s.name));
             let r = samples(s.start)..samples(s.end);
+            let spot = spots.iter().enumerate().find(|(_, p)| same(p, s));
             Some(
                 self.slot(s.start, s.end)?
                     .id(("section", i))
@@ -879,10 +1000,14 @@ impl Editor {
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(theme::white())
                     .cursor_pointer()
-                    .child(div().truncate().child(tr(section_name(&s.name))))
+                    .gap(px(4.))
+                    .child(div().min_w_0().truncate().child(tr(section_name(&s.name))))
+                    .children(spot.map(|(i, p)| self.badge(i, p, cx)))
                     .on_click(cx.listener(move |this, _, _, cx| this.select(Some(r.clone()), cx))),
             )
         });
+        // 区間とそろっていない範囲は、札だけを置く
+        let loose = spots.iter().enumerate().filter(|(_, p)| !o.hist.now.sections.iter().any(|s| same(p, s))).filter_map(|(i, p)| Some(self.slot(p.start, p.end)?.flex().items_center().justify_end().px(px(4.)).border_x_1().border_color(theme::accent()).child(self.badge(i, p, cx))));
         let tints = o.hist.now.sections.iter().filter_map(|s| Some(self.slot(s.start, s.end)?.bg(theme::section(align::kind(&s.name)).opacity(0.10))));
         let t = secs(head);
         let lines = o.hist.now.lines.iter().enumerate().filter_map(|(i, l)| {
@@ -915,7 +1040,7 @@ impl Editor {
             .overflow_hidden()
             .bg(theme::desk())
             .child(row(20.).children(ticks))
-            .when(!o.hist.now.sections.is_empty(), |d| d.child(row(24.).children(sections)))
+            .when(!o.hist.now.sections.is_empty() || !spots.is_empty(), |d| d.child(row(24.).children(sections).children(loose)))
             .child(
                 div()
                     .id("wave")
@@ -961,6 +1086,7 @@ impl Editor {
                         .absolute()
                         .size_full(),
                     )
+                    .children(self.render_working(o, cx))
                     .on_mouse_down(MouseButton::Left, cx.listener(|this, e: &MouseDownEvent, _, cx| this.mouse_down(e, cx)))
                     .on_scroll(cx.listener(|this, e: &ScrollEvent, _, cx| this.wheel(e, cx))),
             )
@@ -1117,10 +1243,7 @@ impl Editor {
 
     fn render_ai(&self, o: &Open, cx: &Context<Self>) -> Div {
         let id = o.song.id.clone();
-        let has = self.sel.is_some();
         let list: &[(Task, &str)] = &[
-            (Task::Repaint, "この範囲を作り直す"),
-            (Task::Restyle, "雰囲気を変える"),
             (Task::Extract, "パートを抜き出す"),
             (Task::Extend, "続きを作る"),
             (Task::Complete, "伴奏や歌を付ける"),
@@ -1128,13 +1251,115 @@ impl Editor {
         ];
         div().flex().flex_wrap().items_center().gap(px(6.)).px(px(16.)).py(px(8.)).children(list.iter().enumerate().map(|(i, (t, label))| {
             let (t, id) = (*t, id.clone());
-            ui::enabled(ui::chip(("ai", i), label, false), has || t != Task::Repaint).on_click(cx.listener(move |this, _, _, cx| {
-                if t == Task::Repaint && this.need(cx).is_none() {
-                    return;
-                }
-                cx.emit(EditorEvent::Begin(t, id.clone()))
-            }))
+            ui::chip(("ai", i), label, false).on_click(cx.listener(move |_, _, _, cx| cx.emit(EditorEvent::Begin(t, id.clone()))))
         }))
+    }
+
+    /// 範囲に付ける、バリアントの数の札。押すと切り替えのメニューを開く。
+    fn badge(&self, i: usize, s: &Spot, cx: &Context<Self>) -> Stateful<Div> {
+        div()
+            .id(("spot", i))
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(1.))
+            .h(px(18.))
+            .px(px(5.))
+            .rounded(px(9.))
+            .bg(theme::raised())
+            .text_size(px(12.))
+            .font_weight(FontWeight::BOLD)
+            .text_color(if s.takes.iter().any(|t| t.fresh) { theme::hot() } else { theme::ink() })
+            .cursor_pointer()
+            .hover(|s| s.bg(theme::hover()))
+            .child(format!("({})", s.takes.len()))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
+                cx.stop_propagation();
+                this.spot = Some((e.position(), i));
+                cx.notify();
+            }))
+    }
+
+    /// 範囲のバリアントを選ぶメニュー。聴き比べられるよう、選んでも閉じない。
+    fn render_spot(&self, o: &Open, cx: &Context<Self>) -> Option<AnyElement> {
+        let (at, i) = self.spot?;
+        let s = o.hist.now.spots.get(i)?;
+        let items = s.takes.iter().enumerate().map(|(k, t)| {
+            let on = k == s.now;
+            let name = if k == 0 { tr("元の音") } else { trf("バリアント {}", &[&k.to_string()]) };
+            let words = t.lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join(" / ");
+            let what = if k == 0 { String::new() } else { format!("{}・{}", tr(&t.origin), t.created.format("%H:%M")) };
+            div()
+                .id(("take", k))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .px(px(8.))
+                .py(px(5.))
+                .rounded(px(5.))
+                .cursor_pointer()
+                .when(t.fresh, |d| d.bg(theme::fresh()))
+                .when(on, |d| d.bg(theme::picked()))
+                .hover(|s| s.bg(theme::hover()))
+                .child(div().size(px(16.)).flex_none().when(on, |d| d.child(ui::icon("check", theme::accent()))))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(div().flex().justify_between().gap(px(8.)).text_size(px(13.)).when(on, |d| d.font_weight(FontWeight::BOLD)).child(name).child(ui::hint(what)))
+                        .when(!words.is_empty(), |d| d.child(ui::full(("take-words", k), words).text_size(px(12.)).text_color(theme::muted()))),
+                )
+                .child(div().size(px(28.)).flex_none().when(k > 0, |d| {
+                    d.child(ui::icon_button(("take-drop", k), "trash", "消す").on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.edit(None, move |d| d.drop_take(i, k), cx);
+                    })))
+                }))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if !on {
+                        this.edit(None, move |d| d.choose(i, k), cx);
+                    }
+                }))
+        });
+        let list = ui::popup().w(px(340.)).flex().flex_col().gap(px(2.)).children(items);
+        Some(ui::menu_at(
+            at,
+            list.on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                this.spot = None;
+                cx.notify();
+            })),
+        ))
+    }
+
+    /// 直している範囲に重ねる、回る印と進み具合。
+    fn render_working(&self, o: &Open, cx: &Context<Self>) -> Vec<Div> {
+        let s = self.studio.read(cx);
+        let jobs = s.jobs.iter().map(|j| {
+            let text = if !j.running { tr("順番待ち") } else { s.ratio().map_or_else(SharedString::default, |r| format!("{:.0}%", r * 100.).into()) };
+            (&j.target, j.started, text)
+        });
+        jobs.chain(s.preps.iter().map(|p| (&p.target, Some(p.started), tr("準備中…"))))
+            .filter_map(|(t, since, text)| {
+                let t = t.as_ref().filter(|t| t.fix && t.song == o.song.id)?;
+                let (a, b) = t.range.unwrap_or((0., o.hist.now.seconds()));
+                Some(
+                    self.slot(a, b)?
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .gap(px(8.))
+                        .bg(theme::panel().opacity(0.6))
+                        .border_x_2()
+                        .border_color(theme::hot())
+                        .text_size(px(14.))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(theme::hot())
+                        .children(since.map(|t| ui::spinner(t).size(px(22.))))
+                        .child(text),
+                )
+            })
+            .collect()
     }
 
     fn render_info(&self, o: &Open, cx: &Context<Self>) -> Div {
@@ -1224,7 +1449,7 @@ impl Editor {
             .h(px(52.))
             .px(px(12.))
             .flex_none()
-            .child(ui::icon_button("back", "arrow-left", "一覧へ戻る (Esc)").on_click(cx.listener(|_, _, _, cx| cx.emit(EditorEvent::Close))))
+            .child(ui::icon_button("back", "arrow-left", "一覧へ戻る (Esc)").on_click(cx.listener(|_, _, _, cx| cx.emit(EditorEvent::Leave))))
             .child(
                 ui::DragSong { id: id.clone(), title: o.song.title.clone().into() }
                     .on(ui::full("song-title", o.song.title.clone()).cursor_grab())
@@ -1236,7 +1461,7 @@ impl Editor {
             .when(self.busy, |d| d.child(ui::hint(tr("計算中…"))))
             .child(div().flex_1())
             .child(ui::icon_button("ref", "music", "参考にする音に加える").on_click(cx.listener(move |_, _, _, cx| cx.emit(EditorEvent::Reference(a.clone())))))
-            .child(ui::icon_button("restore", "sliders-horizontal", "作り方を左の欄に戻す").on_click(cx.listener(move |_, _, _, cx| cx.emit(EditorEvent::Restore(b.clone())))))
+            .child(ui::icon_button("restore", "sliders-horizontal", "作り方を「曲づくり」の欄に写す").on_click(cx.listener(move |_, _, _, cx| cx.emit(EditorEvent::Restore(b.clone())))))
             .when(original, |d| d.child(ui::button("original", "作ったときに戻す", Kind::Quiet).on_click(cx.listener(|this, _, _, cx| this.restore_original(cx)))))
             .child(ui::button("export", "書き出す", Kind::Outline).on_click(cx.listener(|this, e: &ClickEvent, _, cx| {
                 this.menu = Some(e.position());
@@ -1303,7 +1528,11 @@ impl Render for Editor {
         }
         let base = div().size_full().flex().flex_col().bg(theme::panel());
         let Some(o) = &self.open else {
-            return base.items_center().justify_center().child(ui::hint(trf("「{}」を読み込んでいます…", &[self.loading.as_deref().unwrap_or("")])));
+            let base = base.items_center().justify_center().gap(px(12.));
+            return match &self.loading {
+                Some((_, t)) => base.child(ui::hint(trf("「{}」を読み込んでいます…", &[t]))),
+                None => base.child(ui::hint(tr("曲が開かれていません"))).child(div().flex().child(ui::button("to-list", "一覧から選ぶ", Kind::Outline).on_click(cx.listener(|_, _, _, cx| cx.emit(EditorEvent::Leave))))),
+            };
         };
         let menu = self.menu.map(|at| {
             ui::menu_at(
@@ -1325,6 +1554,7 @@ impl Render for Editor {
             .on_mouse_up(MouseButton::Left, cx.listener(|this, e: &MouseUpEvent, _, cx| this.mouse_up(e, cx)))
             .on_mouse_up_out(MouseButton::Left, cx.listener(|this, e: &MouseUpEvent, _, cx| this.mouse_up(e, cx)))
             .child(self.render_header(o, cx))
+            .child(job_cards(&self.studio, Some(&o.song.id), cx))
             .child(self.render_tools(o, cx))
             .children(self.tool.map(|t| self.render_tool(t, cx)))
             .child(self.render_wave(o, cx))
@@ -1332,5 +1562,6 @@ impl Render for Editor {
             .child(self.render_ai(o, cx))
             .child(self.render_info(o, cx))
             .children(menu)
+            .children(self.render_spot(o, cx))
     }
 }

@@ -2,6 +2,7 @@
 //! 元に戻す・やり直すは状態の入れ替えだけで済む。
 
 use crate::pcm::{Frame, Pcm, RATE, db_to_gain, resample_ratio};
+use chrono::{DateTime, Local};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
@@ -28,6 +29,48 @@ pub struct Section {
     pub end: f32,
 }
 
+/// ある範囲のバリアント 1 つ。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Take {
+    /// 音のファイルの名前
+    pub id: String,
+    /// どうやって作ったか
+    pub origin: String,
+    pub caption: String,
+    pub created: DateTime<Local>,
+    /// まだ一度も選んでいない
+    pub fresh: bool,
+    /// 範囲の頭からの時刻で持つ歌詞
+    pub lines: Vec<Line>,
+    #[serde(skip)]
+    pub pcm: Pcm,
+}
+
+impl Default for Take {
+    fn default() -> Self {
+        Self { id: uuid::Uuid::new_v4().simple().to_string()[..12].into(), origin: String::new(), caption: String::new(), created: Local::now(), fresh: false, lines: vec![], pcm: Pcm::default() }
+    }
+}
+
+/// バリアントを切り替えられる範囲(秒)。範囲どうしは重ならない。
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Spot {
+    pub start: f32,
+    pub end: f32,
+    /// 今、曲に入っているもの
+    pub now: usize,
+    /// 先頭は直す前の音
+    pub takes: Vec<Take>,
+}
+
+impl Spot {
+    pub fn range(&self) -> Range {
+        samples(self.start)..samples(self.end)
+    }
+}
+
 #[derive(Clone)]
 struct Seg {
     buf: Arc<Vec<Frame>>,
@@ -42,12 +85,20 @@ pub struct Doc {
     len: usize,
     pub lines: Vec<Line>,
     pub sections: Vec<Section>,
+    pub spots: Vec<Spot>,
 }
 
 pub type Range = std::ops::Range<usize>;
 
+/// a から b を引いた残り。
+fn without(a: Range, b: &[Range]) -> Vec<Range> {
+    b.iter().fold(vec![a], |v, b| v.into_iter().flat_map(|a| [a.start..a.end.min(b.start), a.start.max(b.end)..a.end]).filter(|r| r.start < r.end).collect())
+}
+
 /// 切り貼りの境目に出る「プチッ」を消すための短いつなぎ(3 ms)。
 const SEAM: usize = 144;
+/// バリアントを切り替えるときに、境目で混ぜる長さ(10 ms)。
+const BLEND: usize = 480;
 
 fn sec(i: usize) -> f32 {
     i as f32 / RATE as f32
@@ -76,7 +127,7 @@ impl Curve {
 
 impl Doc {
     pub fn new(p: &Pcm, lines: Vec<Line>, sections: Vec<Section>) -> Self {
-        Self { segs: vec![Seg { buf: p.0.clone(), at: 0, len: p.len() }], len: p.len(), lines, sections }
+        Self { segs: vec![Seg { buf: p.0.clone(), at: 0, len: p.len() }], len: p.len(), lines, sections, spots: vec![] }
     }
 
     pub fn len(&self) -> usize {
@@ -139,7 +190,7 @@ impl Doc {
         segs.extend(with);
         segs.extend(self.cut(r.end..self.len));
         let len = segs.iter().map(|s| s.len).sum();
-        Doc { segs, len, lines: self.lines.clone(), sections: self.sections.clone() }
+        Doc { segs, len, lines: self.lines.clone(), sections: self.sections.clone(), spots: self.spots.clone() }
     }
 
     fn put(&self, r: Range, data: Vec<Frame>) -> Doc {
@@ -177,8 +228,8 @@ impl Doc {
         let f = |t: f32| if t <= a { t } else { (t - (b - a)).max(a) };
         d.lines.retain(|l| !(l.start >= a && l.end <= b));
         d.sections.retain(|s| !(s.start >= a && s.end <= b));
-        d.lines.iter_mut().for_each(|l| (l.start, l.end) = (f(l.start), f(l.end)));
-        d.sections.iter_mut().for_each(|s| (s.start, s.end) = (f(s.start), f(s.end)));
+        d.spots.retain(|s| !(s.start >= a && s.end <= b));
+        d.retime(f);
         d
     }
 
@@ -208,6 +259,8 @@ impl Doc {
         d.lines.iter_mut().for_each(|l| (l.start, l.end) = (f(l.start), f(l.end)));
         d.lines.extend(clip.lines.iter().map(|l| Line { text: l.text.clone(), start: l.start + t, end: l.end + t }));
         d.sections = secs;
+        // 途中に差し込まれたバリアントの範囲は、その分だけ延びる
+        d.spots.iter_mut().for_each(|s| (s.start, s.end) = (f(s.start), if s.end > t { s.end + n } else { s.end }));
         d.sort();
         let end = at + clip.len;
         d.heal(end).heal(at)
@@ -333,10 +386,139 @@ impl Doc {
         let f = |t: f32| if t <= a { t } else if t <= b { a + (t - a) * k } else { t + (b - a) * (k - 1.0) };
         let end = r.start + out.len();
         let mut d = self.put(r.clone(), out).heal(end).heal(r.start);
-        d.lines.iter_mut().for_each(|l| (l.start, l.end) = (f(l.start), f(l.end)));
-        d.sections.iter_mut().for_each(|s| (s.start, s.end) = (f(s.start), f(s.end)));
+        d.retime(f);
         d
     }
+
+    /// 歌詞・区間・バリアントの範囲の時刻を、まとめて置き換える。
+    fn retime(&mut self, f: impl Fn(f32) -> f32) {
+        self.lines.iter_mut().for_each(|l| (l.start, l.end) = (f(l.start), f(l.end)));
+        self.sections.iter_mut().for_each(|s| (s.start, s.end) = (f(s.start), f(s.end)));
+        self.spots.iter_mut().for_each(|s| (s.start, s.end) = (f(s.start), f(s.end)));
+    }
+
+    /// 範囲の音と歌詞を、バリアントの形で取り出す。
+    pub fn take(&self, r: &Range, like: Take) -> Take {
+        let (a, b) = (sec(r.start), sec(r.end));
+        let lines = self.lines.iter().filter(|l| within(l, a, b)).map(|l| Line { text: l.text.clone(), start: l.start - a, end: l.end - a }).collect();
+        Take { lines, pcm: self.read(self.clamp(r)).into(), ..like }
+    }
+
+    /// 直した範囲を、バリアントを付ける単位に分ける。すでにある範囲、曲の区間、どちらでもない所の順。
+    fn cells(&self, r: &Range) -> Vec<Range> {
+        let over = |x: &Range| x.end.min(r.end).saturating_sub(x.start.max(r.start));
+        // なじませるために少しはみ出しただけの隣の区間には付けない
+        for min in [(RATE as usize).min(r.len() / 2), 0] {
+            let mut known: Vec<Range> = self.spots.iter().map(Spot::range).collect();
+            let mut out: Vec<Range> = known.iter().filter(|x| over(x) > min).cloned().collect();
+            for x in self.sections.iter().map(|s| self.clamp(&(samples(s.start)..samples(s.end)))) {
+                out.extend(without(x.clone(), &known).into_iter().filter(|p| over(p) > min));
+                known.push(x);
+            }
+            out.extend(without(r.clone(), &known).into_iter().filter(|p| p.len() > min));
+            if !out.is_empty() {
+                return out;
+            }
+        }
+        vec![]
+    }
+
+    /// 今入っているバリアントに、その後の編集を写し取る。
+    pub fn settled(&self) -> Doc {
+        let mut d = self.clone();
+        for s in &mut d.spots {
+            let r = s.range();
+            let Some(t) = s.takes.get_mut(s.now) else { continue };
+            let new = self.take(&r, t.clone());
+            // 端は切り替えのときに混ざるので比べない
+            let inner = |p: &Pcm| BLEND..p.len().saturating_sub(BLEND).max(BLEND);
+            let same = new.pcm.len().abs_diff(t.pcm.len()) <= 4 && {
+                let r = inner(if new.pcm.len() < t.pcm.len() { &new.pcm } else { &t.pcm });
+                r.end <= r.start || new.pcm[r.clone()].iter().zip(&t.pcm[r]).all(|(a, b)| (a[0] - b[0]).abs() < 1e-5 && (a[1] - b[1]).abs() < 1e-5)
+            };
+            *t = if same { Take { lines: new.lines, ..t.clone() } } else { Take { id: Take::default().id, ..new } };
+        }
+        d
+    }
+
+    /// i 番目の範囲に、k 番目のバリアントを入れる。
+    pub fn choose(&self, i: usize, k: usize) -> Doc {
+        let mut d = self.settled();
+        if d.spots.get(i).is_some_and(|s| k < s.takes.len()) {
+            d.enter(i, k);
+        }
+        d
+    }
+
+    fn enter(&mut self, i: usize, k: usize) {
+        let (r, t) = (self.clamp(&self.spots[i].range()), self.spots[i].takes[k].clone());
+        let (a, b) = (sec(r.start), sec(r.end));
+        let mut d = if t.pcm.len().abs_diff(r.len()) <= 4 {
+            // 境目はいつも直す前の音と混ぜる。今の音と混ぜると、切り替えるたびに境目がずれていく
+            let old = &self.spots[i].takes[0].pcm;
+            let d = if old.len().abs_diff(r.len()) <= 4 {
+                let mut old = old.to_vec();
+                old.resize(r.len(), old.last().copied().unwrap_or_default());
+                self.put(r.clone(), old)
+            } else {
+                self.clone()
+            };
+            if k == 0 { d } else { d.replace(&r, &t.pcm, BLEND as f32 / RATE as f32) }
+        } else {
+            // 後から長さを変えたバリアントでは、後ろをずらす
+            let mut d = self.put(r.clone(), t.pcm.to_vec()).heal(r.start + t.pcm.len()).heal(r.start);
+            let n = t.pcm.seconds();
+            d.retime(|x| if x <= a { x } else if x < b { a + (x - a) * n / (b - a) } else { x - (b - a) + n });
+            d
+        };
+        let end = d.spots[i].end;
+        d.lines.retain(|l| !within(l, a, end));
+        d.lines.extend(t.lines.iter().map(|l| Line { text: l.text.clone(), start: l.start + a, end: l.end + a }));
+        d.sort();
+        d.spots[i].now = k;
+        d.spots[i].takes[k].fresh = false;
+        *self = d;
+    }
+
+    /// 直した結果 new(同じ長さ)の範囲 r を、区間ごとのバリアントとして加える。pick なら、それに切り替える。
+    pub fn add_take(&self, r: &Range, new: &Doc, like: &Take, pick: bool) -> Doc {
+        let mut d = self.settled();
+        for c in d.cells(&d.clamp(r)) {
+            let i = d.spots.iter().position(|s| s.range() == c).unwrap_or_else(|| {
+                let old = d.take(&c, Take::default());
+                d.spots.push(Spot { start: sec(c.start), end: sec(c.end), now: 0, takes: vec![old] });
+                d.spots.len() - 1
+            });
+            d.spots[i].takes.push(new.take(&c, Take { id: Take::default().id, fresh: true, ..like.clone() }));
+            if pick {
+                d.enter(i, d.spots[i].takes.len() - 1);
+            }
+        }
+        d.spots.sort_by(|a, b| a.start.total_cmp(&b.start));
+        d
+    }
+
+    /// バリアントを消す。入っているものなら、直す前の音に戻す。残りが 1 つなら範囲ごと外す。
+    pub fn drop_take(&self, i: usize, k: usize) -> Doc {
+        let mut d = self.settled();
+        let Some(n) = d.spots.get(i).map(|s| s.takes.len()).filter(|n| k > 0 && k < *n) else { return d };
+        if d.spots[i].now == k {
+            d.enter(i, 0);
+        }
+        let s = &mut d.spots[i];
+        s.takes.remove(k);
+        s.now -= usize::from(s.now > k);
+        if n == 2 {
+            d.spots.remove(i);
+        }
+        d
+    }
+}
+
+/// 歌詞の行が、真ん中で数えて範囲に入るか。
+fn within(l: &Line, a: f32, b: f32) -> bool {
+    let m = (l.start + l.end) / 2.0;
+    m >= a && m < b
 }
 
 fn shelf(d: &mut [Frame], hz: f32, db: f32, high: bool) {
@@ -528,6 +710,42 @@ mod tests {
         let up = d.stretch(&(0..d.len()), 1.0, 12.0);
         assert!((up.seconds() - 10.0).abs() < 0.05);
         assert!((cross(&up.render()) / base - 2.0).abs() < 0.06, "{}", cross(&up.render()) / base);
+    }
+
+    #[test]
+    fn 直した所を区間ごとに切り替えられる() {
+        let d = doc();
+        // 2.5〜6 秒を直すと、verse と chorus の両方に付く
+        let r = samples(2.5)..samples(6.0);
+        let mut new = d.replace(&r, &vec![[0.1; 2]; r.len()], 0.0);
+        new.lines[1].text = "新".into();
+        let e = d.add_take(&r, &new, &Take { origin: "直し".into(), ..Default::default() }, true);
+        assert_eq!(e.spots.iter().map(|s| (s.start, s.end, s.now, s.takes.len())).collect::<Vec<_>>(), [(0.0, 4.0, 1, 2), (4.0, 10.0, 1, 2)]);
+        assert_eq!((e.lines[1].text.as_str(), e.render()[samples(5.0)][0]), ("新", 0.1));
+        // chorus だけ元に戻す
+        let f = e.choose(1, 0);
+        let (p, q) = (d.render(), f.render());
+        assert_eq!((f.lines[1].text.as_str(), q[samples(3.5)][0], q[samples(5.0)]), ("二", 0.1, p[samples(5.0)]));
+        assert_eq!((f.len(), f.spots[0].now, f.spots[1].now), (d.len(), 1, 0));
+        // 何度切り替えても、元の音は境目までぴったり戻り、バリアントも同じ音になる
+        assert!(f.choose(0, 0).choose(0, 1).choose(1, 1).choose(1, 0).choose(0, 0).render() == p);
+        assert!(f.choose(0, 0).choose(1, 1).choose(0, 1).render() == e.render());
+        // 選ばずに足すだけなら音は変わらない。少しはみ出しただけの隣には付かない
+        let g = f.add_take(&(samples(4.0)..samples(10.0)), &new, &Take::default(), false).add_take(&(samples(0.0)..samples(4.5)), &new, &Take::default(), false);
+        assert!(g.render() == q && g.spots[1].takes.len() == 3 && g.spots[1].takes[2].fresh && g.spots[0].takes.len() == 3);
+        // 入れた後の編集は、別のものに替えて戻しても残る。長さが変わっていてもよい
+        let h = g.choose(0, 1).silence(&(samples(1.0)..samples(2.0))).delete(&(samples(2.0)..samples(3.0)));
+        let k = h.choose(0, 0);
+        assert_eq!((h.seconds(), k.seconds(), k.sections[1].start, k.lines[1].start), (9.0, 10.0, 4.0, 5.0));
+        let k = k.choose(0, 1);
+        assert_eq!((k.seconds(), k.render()[samples(1.5)][0]), (9.0, 0.0));
+        // 消す
+        let k = g.drop_take(1, 1);
+        assert_eq!((k.spots[1].takes.len(), k.drop_take(1, 1).spots.len()), (2, 1));
+        assert!(g.drop_take(0, 1).spots[0].now == 0);
+        // 区間の分からない曲では、直した範囲そのものに付く
+        let n = Doc { sections: vec![], ..d.clone() }.add_take(&r, &new, &Take::default(), true);
+        assert_eq!((n.spots.len(), n.spots[0].range()), (1, r));
     }
 
     #[test]

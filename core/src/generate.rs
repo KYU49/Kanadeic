@@ -1,11 +1,11 @@
 //! 生成の流れ。設計図(LM)→音(DiT)→仕上げ→歌詞の位置→採点 を順に進める。
 
 use crate::align;
-use crate::edit::{Line, Section};
+use crate::edit::{Doc, Line, Section, Take, samples};
 use crate::engine::{Engine, Rendered, Source};
 use crate::library::{Library, Score, Song, auto_title};
 use crate::pcm::{Pcm, db_to_gain};
-use crate::form::guess_language;
+use crate::form::{Splice, guess_language};
 use crate::request::{INSTRUMENTAL, Request, random_seed};
 use crate::writer;
 use anyhow::{Result, bail};
@@ -463,6 +463,23 @@ pub fn transcribe(engine: &Engine, lib: &Library, song: &mut Song, models: &Requ
     lib.save(song)
 }
 
+/// 直した結果を、元の曲の区間ごとのバリアントにする。doc は作り始めたときと同じ長さであること。
+pub fn land(doc: &Doc, out: &Output, splice: Option<Splice>, take: &Take, pick: bool) -> Doc {
+    let mut base = doc.clone();
+    if base.sections.is_empty() {
+        base.sections = out.sections.clone();
+    }
+    let all = 0..base.len();
+    let (mut new, r) = match splice {
+        Some(s) => (s.apply(&base, &out.pcm), samples(s.start)..samples(s.end)),
+        None => (base.replace(&all, &out.pcm, 0.0), all),
+    };
+    if !out.lines.is_empty() {
+        new.lines = out.lines.clone();
+    }
+    base.add_take(&r, &new, take, pick)
+}
+
 /// できた曲を一覧へ保存する。
 pub fn store(lib: &Library, job: &Job, index: usize, out: Output, took: f32) -> Result<Song> {
     let r = &out.request;
@@ -486,7 +503,7 @@ pub fn store(lib: &Library, job: &Job, index: usize, out: Output, took: f32) -> 
         request: out.request,
         ..Default::default()
     };
-    lib.add(song, &out.pcm, Some(&out.latent))
+    lib.add(song, &out.pcm, (!out.latent.is_empty()).then_some(&out.latent))
 }
 
 /// 曲を取り込む。

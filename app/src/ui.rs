@@ -233,6 +233,11 @@ pub fn menu_at(at: Point<Pixels>, menu: impl IntoElement) -> AnyElement {
     deferred(anchored().position(at + point(px(-10.), px(10.))).snap_to_window_with_margin(px(8.)).child(menu)).with_priority(2).into_any_element()
 }
 
+/// 作業中に回る印。
+pub fn spinner(since: std::time::Instant) -> Svg {
+    icon("loader-circle", theme::hot()).with_transformation(Transformation::rotate(percentage(since.elapsed().as_secs_f32() % 1.2 / 1.2)))
+}
+
 /// 細い進み具合の棒。
 pub fn bar(ratio: f32) -> Div {
     div().h(px(4.)).w_full().rounded(px(2.)).bg(theme::line()).child(div().h_full().rounded(px(2.)).bg(theme::hot()).w(relative(ratio.clamp(0.0, 1.0))))

@@ -51,6 +51,7 @@ impl Task {
         matches!(self, Task::Complete | Task::AddPart | Task::Extract)
     }
 
+    /// 1 つの曲を直す作業か。範囲を選べ、結果を元の曲のバリアントにできる。
     pub fn uses_range(self) -> bool {
         matches!(self, Task::Repaint | Task::Restyle | Task::AddPart)
     }
@@ -236,7 +237,7 @@ pub struct Form {
 
     /// 作り直す範囲(秒)
     pub range: Option<(f32, f32)>,
-    /// 結果を今開いている曲に反映する(false なら新しい曲)
+    /// 結果を元の曲のバリアントにする(false なら別の曲)
     pub apply: bool,
     pub cover_strength: f32,
     /// カバーで、元の音そのものをどれだけ残すか
@@ -634,7 +635,7 @@ impl Form {
             (false, _) => None,
         };
         let total = src.map_or(0.0, |s| s.input.pcm.seconds());
-        let n = if self.task.uses_range() && self.apply { 1 } else { (self.count as usize).clamp(1, 32) };
+        let n = (self.count as usize).clamp(1, 32);
         let mut r = self.base_request(m)?;
         let mut splice = None;
         let mut input = src.map(|s| s.input.clone());
@@ -980,16 +981,37 @@ impl Form {
     }
 }
 
+impl Form {
+    /// 作り方の好みだけを引き継いだ、書き始めの状態。whole なら曲の中身に関わる指定も空にする。
+    pub fn blank(&self, task: Task, whole: bool) -> Form {
+        let d = Form::default();
+        let f = Form {
+            task,
+            title: String::new(),
+            caption: String::new(),
+            lyrics: String::new(),
+            seeds: String::new(),
+            source_caption: String::new(),
+            source_lyrics: String::new(),
+            range: None,
+            adv: Advanced { codes: String::new(), ..self.adv.clone() },
+            ..self.clone()
+        };
+        if whole { Form { voice: d.voice, vocals_only: false, negative: d.negative, language: d.language, bpm: 0.0, key: d.key, time: d.time, ..f } } else { f }
+    }
+}
+
 impl Splice {
     /// 結果を元の曲へはめ込む。
     pub fn apply(&self, doc: &Doc, out: &Pcm) -> Doc {
         let r = samples(self.start)..samples(self.end).min(doc.len());
         let mut new = out.slice(self.from, self.from + (self.end - self.start));
         if self.add {
-            // 重ねて音が割れるなら、曲全体を少し下げる
-            let d = doc.mix(r.start, &new, 0.0);
-            let peak = d.read(r).iter().fold(0f32, |m, f| m.max(f[0].abs()).max(f[1].abs()));
-            return if peak > 0.99 { d.gain(&(0..d.len()), 20.0 * (0.99 / peak).log10()) } else { d };
+            // 重ねて音が割れそうな瞬間だけを抑える。範囲の外の音は変えない
+            let hold = |x: f32| if x.abs() <= 0.8 { x } else { x.signum() * (0.8 + 0.19 * ((x.abs() - 0.8) / 0.19).tanh()) };
+            let sum: Pcm = doc.mix(r.start, &new, 0.0).read(r.clone()).into();
+            let sum = if sum.peak() > 0.99 { sum.map(|_, f| f.map(hold)) } else { sum };
+            return doc.replace(&r, &sum, 0.0);
         }
         if self.level {
             let rms = |v: &[[f32; 2]]| (v.iter().map(|f| f[0] * f[0] + f[1] * f[1]).sum::<f32>() / v.len().max(1) as f32).sqrt();
@@ -1116,6 +1138,14 @@ mod tests {
         assert_eq!(m.sized("acestep-v15-xl-turbo-Q8_0.gguf", true).unwrap(), "acestep-v15-xl-turbo-Q8_0.gguf");
         assert_eq!(m.sized("acestep-v15-xl-turbo-Q8_0.gguf", false).unwrap(), "acestep-v15-turbo-Q6_K.gguf");
         assert!(m.sized("acestep-v15-base-Q8_0.gguf", true).unwrap_err().to_string().contains("acestep-v15-xl-base-Q8_0.gguf"));
+    }
+
+    #[test]
+    fn 書き始めは好みだけを引き継ぐ() {
+        let f = Form { caption: "x".into(), lyrics: "la".into(), bpm: 90.0, effort: Effort::High, count: 4.0, adv: Advanced { steps: 20.0, codes: "1,2".into(), ..Default::default() }, ..Default::default() };
+        let g = f.blank(Task::Repaint, true);
+        assert_eq!((g.task, g.caption.as_str(), g.lyrics.as_str(), g.bpm, g.adv.codes.as_str()), (Task::Repaint, "", "", 0.0, ""));
+        assert_eq!((g.effort, g.count, g.adv.steps, f.blank(Task::Cover, false).bpm), (Effort::High, 4.0, 20.0, 90.0));
     }
 
     #[test]

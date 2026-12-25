@@ -1,7 +1,7 @@
 //! 中央の曲一覧。
 
 use crate::lang::{tr, trf};
-use crate::studio::{Event, Studio, Work};
+use crate::studio::{Event, Studio, Target, Work};
 use crate::ui::{self, Kind};
 use crate::theme;
 use gpui::{prelude::*, *};
@@ -78,6 +78,59 @@ pub fn export_songs(studio: &Entity<Studio>, ids: Vec<String>, format: export::F
             .ok();
     })
     .detach();
+}
+
+/// 作っている最中と順番待ちの作業。song があれば、その曲に関わるものと動いているものだけ。
+pub fn job_cards(studio: &Entity<Studio>, song: Option<&str>, cx: &App) -> Div {
+    let s = studio.read(cx);
+    let ratio = s.ratio();
+    let mine = |t: &Option<Target>| song.is_none_or(|id| t.as_ref().is_some_and(|t| t.song == id));
+    let card = |title: SharedString, state: String, since: Option<std::time::Instant>, bar: Option<f32>| {
+        div()
+            .flex()
+            .items_center()
+            .gap(px(12.))
+            .mx(px(16.))
+            .mb(px(6.))
+            .px(px(14.))
+            .py(px(10.))
+            .rounded(px(8.))
+            .bg(theme::raised())
+            .border_1()
+            .border_color(if since.is_some() { theme::hot().opacity(0.5) } else { theme::line() })
+            .children(since.map(ui::spinner))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(5.))
+                    .child(div().truncate().font_weight(FontWeight::MEDIUM).child(title))
+                    .child(ui::hint(state))
+                    .children(bar.map(ui::bar)),
+            )
+    };
+    div()
+        .flex()
+        .flex_col()
+        .flex_none()
+        .children(s.jobs.iter().filter(|j| j.running || mine(&j.target)).map(|j| {
+            let id = j.id;
+            let time = j.started.map(|t| t.elapsed().as_secs_f32()).unwrap_or(0.0);
+            let state = if j.running {
+                let p = &s.progress;
+                let step = if p.total > 0 { format!(" {}/{}", p.step, p.total) } else { String::new() };
+                let made = if j.total > 1 { trf("・{}/{} 曲", &[&(j.made + 1).min(j.total).to_string(), &j.total.to_string()]).to_string() } else { String::new() };
+                format!("{}{step}{made}・{}", tr(&p.stage), ui::clock(time))
+            } else {
+                tr("順番待ち").to_string()
+            };
+            let studio = studio.clone();
+            card(j.title.clone(), state, j.started, j.running.then(|| ratio.unwrap_or(0.0)))
+                .child(ui::icon_button(("cancel", id as usize), "x", "中止").on_click(move |_, _, cx| studio.update(cx, |s, cx| s.cancel_job(id, cx))))
+        }))
+        .children(s.preps.iter().filter(|p| mine(&p.target)).map(|p| card(p.title.clone(), tr("準備中…").to_string(), Some(p.started), None)))
 }
 
 impl SongList {
@@ -194,48 +247,6 @@ impl SongList {
             .child(div().flex_1())
             .child(ui::hint(trf("{} 曲", &[&count.to_string()])))
             .child(ui::button("import", "音を取り込む", Kind::Outline).on_click(cx.listener(|this, _, _, cx| this.pick_import(cx))))
-    }
-
-    /// 作っている最中と順番待ちの作業。
-    fn jobs(&self, cx: &Context<Self>) -> Div {
-        let s = self.studio.read(cx);
-        let ratio = s.ratio();
-        div().flex().flex_col().flex_none().children(s.jobs.iter().map(|j| {
-            let id = j.id;
-            let time = j.started.map(|t| t.elapsed().as_secs_f32()).unwrap_or(0.0);
-            let state = if j.running {
-                let p = &s.progress;
-                let step = if p.total > 0 { format!(" {}/{}", p.step, p.total) } else { String::new() };
-                let made = if j.total > 1 { trf("・{}/{} 曲", &[&(j.made + 1).min(j.total).to_string(), &j.total.to_string()]).to_string() } else { String::new() };
-                format!("{}{step}{made}・{}", tr(&p.stage), ui::clock(time))
-            } else {
-                tr("順番待ち").to_string()
-            };
-            div()
-                .flex()
-                .items_center()
-                .gap(px(12.))
-                .mx(px(16.))
-                .mb(px(6.))
-                .px(px(14.))
-                .py(px(10.))
-                .rounded(px(8.))
-                .bg(theme::raised())
-                .border_1()
-                .border_color(if j.running { theme::hot().opacity(0.5) } else { theme::line() })
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap(px(5.))
-                        .child(div().truncate().font_weight(FontWeight::MEDIUM).child(j.title.clone()))
-                        .child(ui::hint(state))
-                        .when(j.running, |d| d.child(ui::bar(ratio.unwrap_or(0.0)))),
-                )
-                .child(ui::icon_button(("cancel", id as usize), "x", "中止").on_click(cx.listener(move |this, _, _, cx| this.studio.update(cx, |s, cx| s.cancel_job(id, cx)))))
-        }))
     }
 
     fn row(&self, i: usize, s: &Song, cx: &Context<Self>) -> Stateful<Div> {
@@ -373,7 +384,7 @@ impl SongList {
                 v.push(div().h(px(1.)).my(px(5.)).bg(theme::line()).into_any_element());
                 let (a, b, c, d, e) = (id.clone(), id.clone(), id.clone(), id.clone(), id.clone());
                 v.push(ui::menu_item("m-ref", "music", "参考にする音に加える").on_click(cx.listener(move |this, _, _, cx| this.act(ListEvent::Reference(a.clone()), cx))).into_any_element());
-                v.push(ui::menu_item("m-restore", "sliders-horizontal", "作り方を左の欄に戻す").on_click(cx.listener(move |this, _, _, cx| this.act(ListEvent::Restore(b.clone()), cx))).into_any_element());
+                v.push(ui::menu_item("m-restore", "sliders-horizontal", "作り方を「曲づくり」の欄に写す").on_click(cx.listener(move |this, _, _, cx| this.act(ListEvent::Restore(b.clone()), cx))).into_any_element());
                 v.push(ui::menu_item("m-inspect", "gauge", "歌詞の位置と点数を調べる").on_click(cx.listener(move |this, _, _, cx| this.inspect(&c, cx))).into_any_element());
                 // 作った曲の正しい歌詞を、聴き取りで上書きしないようにする
                 if self.studio.read(cx).song(&d).is_some_and(|s| s.origin == "取り込み" || s.request.lyrics.is_empty()) {
@@ -483,7 +494,7 @@ impl Render for SongList {
             .drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(drop))
             .on_drop(cx.listener(|this, p: &ExternalPaths, _, cx| this.studio.update(cx, |s, cx| s.import(p.paths().to_vec(), cx))))
             .child(self.header(count, cx))
-            .child(self.jobs(cx))
+            .child(job_cards(&self.studio, None, cx))
             .child(if count == 0 {
                 div()
                     .flex_1()

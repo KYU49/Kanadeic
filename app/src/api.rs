@@ -626,7 +626,7 @@ fn make(link: &Link, v: &Value) -> Result<u64> {
     };
     let refs = references.iter().map(|r| lib.load_audio(&find(link, r)?.id)).collect::<Result<Vec<_>>>()?;
     let plan = Box::new(f.plan(&models, src.as_ref(), refs, &set)?);
-    link.run(move |s, cx| s.enqueue(title, Work::Make { plan, edit: None }, true, cx))?.map_err(|e| anyhow!(e))
+    link.run(move |s, cx| s.enqueue(title, Work::Make { plan, variant: false, pick: false }, true, cx))?.map_err(|e| anyhow!(e))
 }
 
 /// 作業の様子。wait 秒まで終わるのを待つ。知らない番号なら None。
@@ -703,7 +703,7 @@ pub fn tool(link: &Link, name: &str, a: &Value) -> Result<Value> {
             let models = link.run(|s, _| s.models())?;
             let writer = models.pick(Role::Text).ok();
             let req = Box::new(f.assist(&models, if kind == Assist::Draft { "inspire" } else { "format" })?);
-            let n = link.run(move |s, cx| s.enqueue("曲の下書き", Work::Assist { kind, req, writer }, true, cx))?.map_err(|e| anyhow!(e))?;
+            let n = link.run(move |s, cx| s.enqueue("曲の下書き", Work::Assist { side: Default::default(), kind, req, writer }, true, cx))?.map_err(|e| anyhow!(e))?;
             job(link, n, num(a, "wait_seconds", 0.0, 600.0)?.unwrap_or(50.0))?.ok_or_else(gone)
         }
         "read_song" => {

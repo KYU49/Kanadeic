@@ -18,6 +18,18 @@ pub enum WavKind {
     F32,
 }
 
+impl std::fmt::Debug for Pcm {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Pcm({})", self.0.len())
+    }
+}
+
+impl PartialEq for Pcm {
+    fn eq(&self, o: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &o.0) || self.0 == o.0
+    }
+}
+
 impl From<Vec<Frame>> for Pcm {
     fn from(v: Vec<Frame>) -> Self {
         Self(Arc::new(v))

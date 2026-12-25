@@ -5,23 +5,29 @@ use crate::lang::{tr, trf};
 use crate::list::{ListEvent, SongList};
 use crate::maker::Maker;
 use crate::settings_view::SettingsView;
-use crate::studio::{Event, Studio};
+use crate::studio::{Event, Side, Studio};
 use crate::train_view::TrainView;
 use crate::transport::Transport;
 use crate::{theme, ui};
 use gpui::{prelude::*, *};
+use kanadeic_core::form::Task;
 use kanadeic_core::settings::Settings;
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 enum Page {
+    #[default]
     Make,
+    Edit,
     Train,
     Settings,
 }
 
 pub struct Shell {
     studio: Entity<Studio>,
+    /// 「曲づくり」の左の欄
     maker: Entity<Maker>,
+    /// 「編集」の左の欄
+    fixer: Entity<Maker>,
     list: Entity<SongList>,
     editor: Entity<Editor>,
     transport: Entity<Transport>,
@@ -35,7 +41,8 @@ pub struct Shell {
 impl Shell {
     pub fn new(settings: Settings, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let studio = cx.new(|cx| Studio::new(settings, cx));
-        let maker = cx.new(|cx| Maker::new(studio.clone(), window, cx));
+        let maker = cx.new(|cx| Maker::new(studio.clone(), Side::Make, window, cx));
+        let fixer = cx.new(|cx| Maker::new(studio.clone(), Side::Fix, window, cx));
         let list = cx.new(|cx| SongList::new(studio.clone(), window, cx));
         let editor = cx.new(|cx| Editor::new(studio.clone(), window, cx));
         let transport = cx.new(|cx| Transport::new(studio.clone(), cx));
@@ -43,30 +50,31 @@ impl Shell {
         let train = cx.new(|cx| TrainView::new(studio.clone(), window, cx));
         let _subs = vec![
             cx.observe(&studio, |_, _, cx| cx.notify()),
-            cx.subscribe(&studio, |this: &mut Self, _, e: &Event, cx| {
-                if let Event::Open(id) = e {
-                    this.page = Page::Make;
+            cx.subscribe(&studio, |this: &mut Self, _, e: &Event, cx| match e {
+                Event::Open(id) => {
                     this.editor.update(cx, |ed, cx| ed.open(id, cx));
-                    cx.notify();
+                    this.go(Page::Edit, cx);
                 }
+                _ => {}
             }),
             cx.subscribe(&list, |this: &mut Self, _, e: &ListEvent, cx| match e {
-                ListEvent::Begin(t, id) => this.maker.update(cx, |m, cx| m.begin(*t, id, cx)),
+                ListEvent::Begin(t, id) => this.begin(*t, id, cx),
                 ListEvent::Reference(id) => this.maker.update(cx, |m, cx| m.add_reference(id.clone(), cx)),
                 ListEvent::Restore(id) => this.restore(id, cx),
             }),
-            cx.subscribe(&editor, |this: &mut Self, ed, e: &EditorEvent, cx| match e {
-                EditorEvent::Live(l) => this.maker.update(cx, |m, cx| m.set_live(l.as_deref().cloned(), cx)),
-                EditorEvent::Begin(t, id) => this.maker.update(cx, |m, cx| m.begin(*t, id, cx)),
-                EditorEvent::Reference(id) => this.maker.update(cx, |m, cx| m.add_reference(id.clone(), cx)),
-                EditorEvent::Restore(id) => this.restore(id, cx),
-                EditorEvent::Close => {
-                    ed.update(cx, |ed, cx| ed.close(cx));
-                    cx.notify();
+            cx.subscribe(&editor, |this: &mut Self, _, e: &EditorEvent, cx| match e {
+                EditorEvent::Live(l) => {
+                    for m in [&this.maker, &this.fixer] {
+                        m.update(cx, |m, cx| m.set_live(l.as_deref().cloned(), cx));
+                    }
                 }
+                EditorEvent::Begin(t, id) => this.begin(*t, id, cx),
+                EditorEvent::Reference(id) => this.fixer.update(cx, |m, cx| m.add_reference(id.clone(), cx)),
+                EditorEvent::Restore(id) => this.restore(id, cx),
+                EditorEvent::Leave => this.go(Page::Make, cx),
             }),
         ];
-        let page = if studio.read(cx).models().has(kanadeic_core::gpu::Role::Turbo) { Page::Make } else { Page::Settings };
+        let page = if studio.read(cx).models().has(kanadeic_core::gpu::Role::Turbo) { studio.read(cx).kept("page") } else { Page::Settings };
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         let me = cx.entity().downgrade();
@@ -81,21 +89,44 @@ impl Shell {
             .ok();
             true
         });
-        Self { studio, maker, list, editor, transport, settings, train, page, focus, _subs }
+        Self { studio, maker, fixer, list, editor, transport, settings, train, page, focus, _subs }
+    }
+
+    fn go(&mut self, p: Page, cx: &mut Context<Self>) {
+        if self.page == Page::Edit && p != Page::Edit {
+            // 一覧でも直した後の音が鳴るように、離れるときに保存する
+            self.editor.update(cx, |ed, cx| ed.save(cx));
+        }
+        self.page = p;
+        self.studio.update(cx, |s, _| s.keep("page", p));
+        cx.notify();
+    }
+
+    /// 曲を指定して、この作業を始められる画面にする。
+    fn begin(&mut self, t: Task, id: &str, cx: &mut Context<Self>) {
+        if Side::of(t) == Side::Fix {
+            self.fixer.update(cx, |m, cx| m.set_task(t, cx));
+            self.editor.update(cx, |ed, cx| ed.open(id, cx));
+            self.go(Page::Edit, cx);
+        } else {
+            self.maker.update(cx, |m, cx| m.begin(t, id, cx));
+            self.go(Page::Make, cx);
+        }
     }
 
     fn restore(&mut self, id: &str, cx: &mut Context<Self>) {
         if let Some(s) = self.studio.read(cx).song(id).cloned() {
             self.maker.update(cx, |m, cx| m.restore(&s, cx));
+            self.go(Page::Make, cx);
         }
     }
 
     fn key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         // 文字を入れている間は、画面の操作に使わない
-        if self.page != Page::Make || window.context_stack().iter().any(|c| c.contains("Input")) {
+        if !matches!(self.page, Page::Make | Page::Edit) || window.context_stack().iter().any(|c| c.contains("Input")) {
             return;
         }
-        let open = self.editor.read(cx).is_open();
+        let open = self.page == Page::Edit && self.editor.read(cx).is_open();
         let k = &e.keystroke;
         let ctrl = k.modifiers.secondary(cx);
         let ed = self.editor.clone();
@@ -105,7 +136,8 @@ impl Shell {
                 s.player.toggle();
                 cx.notify();
             }),
-            (true, "enter") => self.maker.update(cx, |m, cx| m.make(cx)),
+            (true, "enter") if open => self.fixer.update(cx, |m, cx| m.make(cx)),
+            (true, "enter") if self.page == Page::Make => self.maker.update(cx, |m, cx| m.make(cx)),
             _ if !open => return,
             (true, "z") if k.modifiers.shift => ed.update(cx, |e, cx| e.redo(cx)),
             (true, "z") => ed.update(cx, |e, cx| e.undo(cx)),
@@ -151,8 +183,7 @@ impl Shell {
                 .child(tr(label))
                 .when_some(crate::tips::of(label), |d, t| d.tooltip(ui::balloon(tr(t))))
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.page = p;
-                    cx.notify();
+                    this.go(p, cx);
                 }))
         };
         let state = match (&s.gpu, s.engine.is_running()) {
@@ -171,12 +202,23 @@ impl Shell {
             .child(svg().path("brand/mark.svg").size(px(20.)).text_color(theme::hot()))
             .child(div().ml(px(8.)).mr(px(18.)).text_size(px(16.)).font_weight(FontWeight::BOLD).child("Kanadeic"))
             .child(tab(Page::Make, "p-make", "audio-lines", "曲づくり"))
+            .child(tab(Page::Edit, "p-edit", "scissors", "編集"))
             .child(tab(Page::Train, "p-train", "graduation-cap", "学習"))
             .child(tab(Page::Settings, "p-settings", "settings", "設定"))
             .child(div().flex_1())
             .when(!s.jobs.is_empty(), |d| d.child(div().mr(px(16.)).text_size(px(12.5)).text_color(theme::hot()).child(trf("作業中: {}", &[&s.jobs.len().to_string()]))))
             .child(ui::hint(state))
     }
+}
+
+/// 左に欄、右に本体。
+fn sided(left: &Entity<Maker>, body: AnyElement) -> AnyElement {
+    div()
+        .flex()
+        .size_full()
+        .child(div().w(px(392.)).h_full().flex_none().border_r_1().border_color(theme::line()).child(left.clone()))
+        .child(div().flex_1().min_w_0().h_full().child(body))
+        .into_any_element()
 }
 
 impl Render for Shell {
@@ -186,12 +228,9 @@ impl Render for Shell {
         let body: AnyElement = match self.page {
             Page::Settings => self.settings.clone().into_any_element(),
             Page::Train => self.train.clone().into_any_element(),
-            Page::Make => div()
-                .flex()
-                .size_full()
-                .child(div().w(px(392.)).h_full().flex_none().border_r_1().border_color(theme::line()).child(self.maker.clone()))
-                .child(div().flex_1().min_w_0().h_full().child(if open { self.editor.clone().into_any_element() } else { self.list.clone().into_any_element() }))
-                .into_any_element(),
+            Page::Edit if !open => self.editor.clone().into_any_element(),
+            Page::Make => sided(&self.maker, self.list.clone().into_any_element()),
+            Page::Edit => sided(&self.fixer, self.editor.clone().into_any_element()),
         };
         div()
             .size_full()

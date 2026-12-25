@@ -1,6 +1,6 @@
 //! 曲の保存場所。1 曲 = 1 フォルダで、中身は song.json・audio.wav・latent.bin。
 
-use crate::edit::{Line, Section};
+use crate::edit::{Doc, Line, Section, Spot, Take};
 use crate::pcm::{Pcm, WavKind};
 use crate::request::Request;
 use anyhow::{Context, Result};
@@ -35,6 +35,8 @@ pub struct Song {
     pub request: Request,
     pub lines: Vec<Line>,
     pub sections: Vec<Section>,
+    /// 切り替えられるバリアント。音は takes フォルダにあり、読むのは load_doc だけ
+    pub spots: Vec<Spot>,
     pub score: Option<Score>,
     /// 音を書き換えた(latent とは一致しない)
     pub edited: bool,
@@ -63,6 +65,7 @@ impl Default for Song {
             request: Request::default(),
             lines: vec![],
             sections: vec![],
+            spots: vec![],
             score: None,
             edited: false,
             note: String::new(),
@@ -153,6 +156,55 @@ impl Library {
         Ok(())
     }
 
+    fn take_path(&self, id: &str, take: &str) -> PathBuf {
+        self.dir(id).join("takes").join(format!("{take}.wav"))
+    }
+
+    /// 音・歌詞・バリアントをそろえて読む。音の無いバリアントは外す。
+    pub fn load_doc(&self, song: &Song) -> Result<Doc> {
+        let mut d = Doc::new(&self.load_audio(&song.id)?, song.lines.clone(), song.sections.clone());
+        d.spots = song.spots.clone();
+        d.spots.retain_mut(|s| {
+            let now = s.takes.get(s.now).map(|t| t.id.clone());
+            s.takes.retain_mut(|t| {
+                let p = std::fs::read(self.take_path(&song.id, &t.id)).ok().and_then(|b| Pcm::from_wav(&b).ok());
+                t.pcm = p.unwrap_or_default();
+                !t.pcm.is_empty()
+            });
+            let at = s.takes.iter().position(|t| Some(&t.id) == now.as_ref());
+            s.now = at.unwrap_or(0);
+            at.is_some() && s.takes.len() > 1
+        });
+        Ok(d)
+    }
+
+    /// 編集した状態を、歌詞やバリアントごと上書きする。
+    pub fn save_doc(&self, song: &mut Song, doc: &Doc, pcm: &Pcm) -> Result<()> {
+        let doc = doc.settled();
+        for t in doc.spots.iter().flat_map(|s| &s.takes) {
+            let p = self.take_path(&song.id, &t.id);
+            if !p.exists() {
+                std::fs::create_dir_all(p.parent().unwrap())?;
+                Self::write_audio(&p, &t.pcm)?;
+            }
+        }
+        (song.lines, song.sections, song.spots) = (doc.lines, doc.sections, doc.spots);
+        song.spots.iter_mut().flat_map(|s| &mut s.takes).for_each(|t| t.pcm = Pcm::default());
+        self.overwrite(song, pcm)?;
+        self.sweep(song);
+        Ok(())
+    }
+
+    /// もう使わないバリアントの音を片付ける。
+    fn sweep(&self, song: &Song) {
+        let used = |n: &str| song.spots.iter().flat_map(|s| &s.takes).any(|t| n == format!("{}.wav", t.id));
+        for e in std::fs::read_dir(self.dir(&song.id).join("takes")).into_iter().flatten().flatten() {
+            if !used(&e.file_name().to_string_lossy()) {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
+    }
+
     /// 編集結果で上書きする。最初の音は original.wav として残す。
     pub fn overwrite(&self, song: &mut Song, pcm: &Pcm) -> Result<()> {
         let dir = self.dir(&song.id);
@@ -172,17 +224,28 @@ impl Library {
         self.dir(id).join("original.wav").is_file()
     }
 
-    /// 上書き前の音と歌詞の時刻に戻す。題名やお気に入りは今のまま。
+    /// 上書き前の音と歌詞の時刻に戻す。題名やお気に入りは今のまま。長さが同じなら、バリアントも残す。
     pub fn restore(&self, song: &mut Song) -> Result<()> {
         let dir = self.dir(&song.id);
         let old: Song = serde_json::from_slice(&std::fs::read(dir.join("original.json"))?)?;
+        let mut spots = if (old.duration - song.duration).abs() < 0.01 { std::mem::take(&mut song.spots) } else { vec![] };
+        if !spots.is_empty() {
+            let first = Doc::new(&Pcm::from_wav(&std::fs::read(dir.join("original.wav"))?)?, old.lines.clone(), vec![]);
+            for s in &mut spots {
+                let t = first.take(&s.range(), Take::default());
+                Self::write_audio(&self.take_path(&song.id, &t.id), &t.pcm)?;
+                (s.takes[0], s.now) = (Take { pcm: Pcm::default(), ..t }, 0);
+            }
+        }
         std::fs::copy(dir.join("original.wav"), dir.join("audio.wav"))?;
+        song.spots = spots;
         song.lines = old.lines;
         song.sections = old.sections;
         song.duration = old.duration;
         song.edited = old.edited;
         song.wave = old.wave;
         self.save(song)?;
+        self.sweep(song);
         std::fs::remove_file(dir.join("original.wav"))?;
         std::fs::remove_file(dir.join("original.json"))?;
         Ok(())
@@ -226,6 +289,35 @@ pub fn auto_title(caption: &str, lyrics: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn バリアントを保存して読み戻せる() {
+        let root = std::env::temp_dir().join(format!("kanadeic-{}", uuid::Uuid::new_v4()));
+        let lib = Library::new(&root);
+        let a: Pcm = vec![[0.25, -0.25]; 48000 * 4].into();
+        let sections = vec![Section { name: "verse".into(), start: 0.0, end: 2.0 }, Section { name: "chorus".into(), start: 2.0, end: 4.0 }];
+        let mut s = lib.add(Song { sections, ..Default::default() }, &a, None).unwrap();
+        let d = lib.load_doc(&s).unwrap();
+        let r = 96000..192000;
+        let e = d.add_take(&r, &d.gain(&r, -6.0), &Take::default(), true);
+        lib.save_doc(&mut s, &e, &e.render()).unwrap();
+        let takes = lib.dir(&s.id).join("takes");
+        let files = || std::fs::read_dir(&takes).unwrap().count();
+        assert_eq!((files(), s.spots[0].takes[1].pcm.len()), (2, 0));
+        let s2 = lib.list().remove(0);
+        let f = lib.load_doc(&s2).unwrap();
+        assert_eq!((f.spots.len(), f.spots[0].now, f.spots[0].takes[0].pcm.len()), (1, 1, 96000));
+        assert!((f.choose(0, 0).render()[150000][0] - 0.25).abs() < 1e-4);
+        // 何も変えずに保存し直しても、音のファイルは作り直さない
+        assert_eq!(f.settled().spots[0].takes[1].id, s.spots[0].takes[1].id);
+        lib.restore(&mut s).unwrap();
+        let g = lib.load_doc(&s).unwrap();
+        assert!((g.render()[150000][0] - 0.25).abs() < 1e-4 && (g.choose(0, 1).render()[150000][0] - 0.125).abs() < 1e-3);
+        let g = g.drop_take(0, 1);
+        lib.save_doc(&mut s, &g, &g.render()).unwrap();
+        assert_eq!((files(), s.spots.len()), (0, 0));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 
     #[test]
     fn 保存して上書きして元に戻せる() {

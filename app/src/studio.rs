@@ -5,7 +5,7 @@ use crate::lang::{tr, trf};
 use gpui::{prelude::*, *};
 use kanadeic_core::edit::Doc;
 use kanadeic_core::engine::{Engine, EngineConfig, Progress, Source};
-use kanadeic_core::form::{Models, Plan, Splice};
+use kanadeic_core::form::{Models, Plan, Splice, Task};
 use kanadeic_core::generate::{self, Output};
 use kanadeic_core::gpu::{self, Gpu, Tier};
 use kanadeic_core::library::{Library, Song};
@@ -32,6 +32,44 @@ pub enum Assist {
     Read,
 }
 
+/// どちらの欄からの依頼か。
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Side {
+    /// 「曲づくり」
+    #[default]
+    Make,
+    /// 「編集」
+    Fix,
+}
+
+impl Side {
+    pub fn of(t: Task) -> Self {
+        if t.uses_range() { Side::Fix } else { Side::Make }
+    }
+}
+
+/// 作業がどの曲のどこを相手にしているか。
+#[derive(Clone)]
+pub struct Target {
+    pub song: String,
+    /// 直している範囲(秒)。None なら曲全体
+    pub range: Option<(f32, f32)>,
+    /// その曲を直しているか(false なら、元にして別の曲を作っている)
+    pub fix: bool,
+}
+
+/// 曲を直した結果。編集画面が、区間ごとのバリアントとして元の曲に加える。
+pub struct Fixed {
+    pub song: String,
+    pub out: Output,
+    pub splice: Option<Splice>,
+    /// 作り始めたときの元の曲
+    pub base: Doc,
+    pub origin: String,
+    /// できたらすぐ切り替えるか
+    pub pick: bool,
+}
+
 /// 音声コードに変える元。
 pub enum Sound {
     File(PathBuf),
@@ -39,9 +77,10 @@ pub enum Sound {
 }
 
 pub enum Work {
-    Make { plan: Box<Plan>, edit: Option<String> },
-    Assist { kind: Assist, req: Box<Request>, writer: Option<String> },
-    Encode { from: Sound, models: Box<Request> },
+    /// variant なら、結果を元の曲のバリアントにする。pick なら、できた 1 つめに切り替える
+    Make { plan: Box<Plan>, variant: bool, pick: bool },
+    Assist { side: Side, kind: Assist, req: Box<Request>, writer: Option<String> },
+    Encode { side: Side, from: Sound, models: Box<Request> },
     Inspect { song: Box<Song>, score: Option<f32> },
     Transcribe { song: Box<Song>, models: Box<Request> },
     Label { samples: Vec<(usize, Sample)>, models: Box<Request>, metas: bool },
@@ -49,8 +88,8 @@ pub enum Work {
 
 enum Msg {
     Song(Box<Song>),
+    Fixed(Box<Fixed>),
     Updated(Box<Song>),
-    Edit { song: String, out: Box<Output>, splice: Option<Splice>, base_len: usize },
     Drafted(Assist, Box<Request>),
     Coded(String),
     Labeled(usize, Box<Sample>),
@@ -81,9 +120,10 @@ impl Link {
 pub enum Event {
     /// 曲の内容が変わった
     Changed(String),
-    Edit { song: String, out: Box<Output>, splice: Option<Splice>, base_len: usize },
-    Drafted(Assist, Box<Request>),
-    Coded(String),
+    /// 曲を直した結果ができた
+    Fixed(Arc<Fixed>),
+    Drafted(Side, Assist, Box<Request>),
+    Coded(Side, String),
     Labeled(usize, Box<Sample>),
     /// 作業が終わった(うまくいったか)
     Finished(bool),
@@ -108,7 +148,17 @@ pub struct Job {
     pub songs: Vec<String>,
     /// 外からの依頼か(結果を画面の欄には入れない)
     outside: bool,
+    side: Side,
+    pub target: Option<Target>,
     draft: Option<Request>,
+}
+
+/// 作業の列に入る前の、音を読み込んでいる間の仕事。
+pub struct Prep {
+    pub id: u64,
+    pub title: SharedString,
+    pub target: Option<Target>,
+    pub started: Instant,
 }
 
 /// 終わった作業の記録。
@@ -145,6 +195,7 @@ pub struct Studio {
     pub songs: Vec<Song>,
     pub local: Vec<Local>,
     pub jobs: Vec<Job>,
+    pub preps: Vec<Prep>,
     /// 終わった作業(新しい順)
     pub reports: Vec<Report>,
     pub api: Option<Server>,
@@ -197,6 +248,7 @@ impl Studio {
             songs,
             local,
             jobs: vec![],
+            preps: vec![],
             reports: vec![],
             api: None,
             progress: Progress::default(),
@@ -248,6 +300,19 @@ impl Studio {
 
     pub fn song(&self, id: &str) -> Option<&Song> {
         self.songs.iter().find(|s| s.id == id)
+    }
+
+    /// 音の読み込みを始めた。列に入れたら、返した番号で end_prep を呼ぶ。
+    pub fn begin_prep(&mut self, title: SharedString, target: Option<Target>, cx: &mut Context<Self>) -> u64 {
+        self.next_id += 1;
+        self.preps.push(Prep { id: self.next_id, title, target, started: Instant::now() });
+        cx.notify();
+        self.next_id
+    }
+
+    pub fn end_prep(&mut self, id: u64, cx: &mut Context<Self>) {
+        self.preps.retain(|p| p.id != id);
+        cx.notify();
     }
 
     /// 続けざまの変更をまとめて、少し後に保存する。
@@ -334,8 +399,17 @@ impl Studio {
             _ => (1, 1, 0),
         };
         let config = self.config(batch)?;
+        let side = match &work {
+            Work::Assist { side, .. } | Work::Encode { side, .. } => *side,
+            _ => Side::Make,
+        };
+        let target = match &work {
+            Work::Make { plan, variant, .. } => plan.job.source.as_ref().and_then(|s| s.song.clone()).map(|song| Target { song, range: plan.splice.map(|s| (s.start, s.end)), fix: *variant }),
+            Work::Inspect { song, .. } | Work::Transcribe { song, .. } => Some(Target { song: song.id.clone(), range: None, fix: false }),
+            _ => None,
+        };
         self.next_id += 1;
-        self.jobs.push(Job { id: self.next_id, title: title.into(), total, made: 0, codes, work: Some((work, config)), running: false, started: None, songs: vec![], outside, draft: None });
+        self.jobs.push(Job { id: self.next_id, title: title.into(), total, made: 0, codes, work: Some((work, config)), running: false, started: None, songs: vec![], outside, side, target, draft: None });
         self.pump();
         cx.notify();
         Ok(self.next_id)
@@ -395,7 +469,7 @@ impl Studio {
         }
         // 終わった瞬間も描き直すよう、直前の状態と比べる
         let busy = self.jobs.iter().any(|j| j.running) || self.trainer.status().running;
-        dirty |= busy || self.was_busy;
+        dirty |= busy || self.was_busy || !self.preps.is_empty();
         self.was_busy = busy;
         if self.toast.as_ref().is_some_and(|t| t.until < Instant::now()) {
             self.toast = None;
@@ -439,6 +513,7 @@ impl Studio {
                 }
                 self.songs.insert(0, *s);
             }
+            Msg::Fixed(f) => cx.emit(Event::Fixed(Arc::from(f))),
             Msg::Updated(s) => {
                 let id = s.id.clone();
                 if let Some(j) = self.jobs.first_mut() {
@@ -446,19 +521,19 @@ impl Studio {
                 }
                 if let Some(o) = self.songs.iter_mut().find(|o| o.id == id) {
                     // 裏で調べている間に変えた題名などは、今のものを残す
-                    *o = s.keeping(o);
+                    let spots = o.spots.clone();
+                    *o = Song { spots, ..s.keeping(o) };
                     let _ = Library::new(&self.settings.library_dir).save(o);
                 }
                 cx.emit(Event::Changed(id));
             }
-            Msg::Edit { song, out, splice, base_len } => cx.emit(Event::Edit { song, out, splice, base_len }),
             Msg::Drafted(k, r) => match self.jobs.first_mut().filter(|j| j.outside) {
                 Some(j) => j.draft = Some(*r),
-                None => cx.emit(Event::Drafted(k, r)),
+                None => cx.emit(Event::Drafted(self.side(), k, r)),
             },
             Msg::Coded(c) => {
                 self.say(trf("音声コードを {} 個作りました", &[&c.split(',').count().to_string()]));
-                cx.emit(Event::Coded(c));
+                cx.emit(Event::Coded(self.side(), c));
             }
             Msg::Labeled(i, s) => cx.emit(Event::Labeled(i, s)),
             Msg::Made(n) => {
@@ -490,6 +565,22 @@ impl Studio {
                 cx.emit(Event::Finished(ok));
             }
         }
+    }
+
+    /// 今の作業を頼んだ欄。
+    fn side(&self) -> Side {
+        self.jobs.first().map(|j| j.side).unwrap_or_default()
+    }
+
+    /// 書き終えた曲を一覧に写す。その間に変えた題名などは、今のものを残す。
+    pub fn replace_song(&mut self, song: Song, cx: &mut Context<Self>) {
+        let (id, lib) = (song.id.clone(), self.library());
+        if let Some(o) = self.songs.iter_mut().find(|o| o.id == id) {
+            *o = song.keeping(o);
+            let _ = lib.save(o);
+        }
+        cx.emit(Event::Changed(id));
+        cx.notify();
     }
 
     pub fn update_song(&mut self, id: &str, f: impl FnOnce(&mut Song), cx: &mut Context<Self>) {
@@ -658,23 +749,28 @@ fn worker(engine: Engine, rx: Receiver<(Work, EngineConfig, Library)>, tx: Sende
 
 fn run(engine: &Engine, lib: &Library, work: Work, tx: &Sender<Msg>, cancel: &AtomicBool) -> anyhow::Result<()> {
     match work {
-        Work::Make { plan, edit } => {
+        Work::Make { plan, variant, pick } => {
+            let from = plan.job.source.as_ref().and_then(|s| s.song.clone()).filter(|_| variant);
             let mut last = Instant::now();
             let mut made = 0;
             generate::run(engine, &plan.job, cancel, |i, out| {
                 let took = last.elapsed().as_secs_f32();
                 last = Instant::now();
-                match (&edit, &plan.splice, &plan.base) {
-                    (Some(song), splice, base) => {
-                        let base_len = base.as_ref().map_or(0, Doc::len);
-                        let _ = tx.send(Msg::Edit { song: song.clone(), out: Box::new(out), splice: *splice, base_len });
+                match (&from, &plan.splice, &plan.base) {
+                    (Some(song), splice, Some(base)) => {
+                        let f = Fixed { song: song.clone(), out, splice: *splice, base: base.clone(), origin: plan.job.origin.clone(), pick: pick && i == 0 };
+                        let _ = tx.send(Msg::Fixed(Box::new(f)));
                     }
                     (None, Some(sp), Some(base)) => {
-                        // 一部だけの結果は、元の曲へはめてから新しい曲にする
+                        // 一部だけの結果は、元の曲へはめて 1 曲にする
                         let doc = sp.apply(base, &out.pcm);
                         let lines = if out.lines.is_empty() { (doc.lines.clone(), doc.sections.clone()) } else { (out.lines, out.sections) };
                         let mut req = out.request;
-                        req.lyrics = generate::lyrics_text(&lines.0, &lines.1);
+                        // 位置が分からない曲では、頼んだ歌詞をそのまま残す
+                        if !lines.0.is_empty() {
+                            req.lyrics = generate::lyrics_text(&lines.0, &lines.1);
+                        }
+                        req.duration = doc.seconds();
                         let out = Output { pcm: doc.render(), latent: vec![], request: req, lines: lines.0, sections: lines.1, score: None };
                         let mut s = generate::store(lib, &plan.job, i, out, took)?;
                         s.edited = true;
@@ -691,7 +787,7 @@ fn run(engine: &Engine, lib: &Library, work: Work, tx: &Sender<Msg>, cancel: &At
                 Ok(())
             })
         }
-        Work::Assist { kind, mut req, writer: Some(w) } => {
+        Work::Assist { kind, mut req, writer: Some(w), .. } => {
             match kind {
                 Assist::Draft => {
                     let idea = if req.caption.is_empty() { req.lyrics.clone() } else { req.caption.clone() };
@@ -712,7 +808,7 @@ fn run(engine: &Engine, lib: &Library, work: Work, tx: &Sender<Msg>, cancel: &At
             let _ = tx.send(Msg::Drafted(Assist::Read, Box::new(engine.understand(&req, Source::None, cancel)?)));
             Ok(())
         }
-        Work::Encode { from, models } => {
+        Work::Encode { from, models, .. } => {
             let pcm = match from {
                 Sound::File(p) => Pcm::load(&p)?,
                 Sound::Doc(d) => d.render(),
