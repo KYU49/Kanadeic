@@ -45,6 +45,8 @@ pub struct Take {
     pub good: Option<bool>,
     /// 範囲の頭からの時刻で持つ歌詞
     pub lines: Vec<Line>,
+    /// 直すときに選んだ範囲(頭からの秒)。無ければ全体
+    pub area: Option<(f32, f32)>,
     #[serde(skip)]
     pub pcm: Pcm,
 }
@@ -59,13 +61,14 @@ impl Take {
     /// 範囲 r(秒では a〜b)だけを切り出した、新しいバリアント。
     fn cut(&self, r: &Range, a: f32, b: f32) -> Take {
         let lines = self.lines.iter().filter(|l| within(l, a, b)).map(|l| Line { text: l.text.clone(), start: l.start - a, end: l.end - a }).collect();
-        Take { id: Take::default().id, lines, pcm: self.pcm[r.clone()].to_vec().into(), ..self.clone() }
+        let area = self.area.map(|(x, y)| ((x - a).max(0.0), y.min(b) - a)).filter(|(x, y)| x < y);
+        Take { id: Take::default().id, lines, area, pcm: self.pcm[r.clone()].to_vec().into(), ..self.clone() }
     }
 }
 
 impl Default for Take {
     fn default() -> Self {
-        Self { id: uuid::Uuid::new_v4().simple().to_string()[..12].into(), origin: String::new(), caption: String::new(), created: Local::now(), fresh: false, good: None, lines: vec![], pcm: Pcm::default() }
+        Self { id: uuid::Uuid::new_v4().simple().to_string()[..12].into(), origin: String::new(), caption: String::new(), created: Local::now(), fresh: false, good: None, lines: vec![], area: None, pcm: Pcm::default() }
     }
 }
 
@@ -83,9 +86,61 @@ pub struct Spot {
     pub exact: bool,
 }
 
+/// 同じ範囲を直したバリアントのまとまり。範囲は秒。
+#[derive(Clone, Debug, PartialEq)]
+pub struct Bar {
+    pub start: f32,
+    pub end: f32,
+    pub takes: Vec<usize>,
+}
+
 impl Spot {
     pub fn range(&self) -> Range {
         samples(self.start)..samples(self.end)
+    }
+
+    /// 選んだ範囲ごとに分けたバリアント。重なる範囲のものは、同時には曲に入らない。
+    pub fn bars(&self) -> Vec<Bar> {
+        let mut out: Vec<Bar> = vec![];
+        for (k, t) in self.takes.iter().enumerate().skip(1) {
+            let (a, b) = t.area.map_or((self.start, self.end), |(a, b)| ((self.start + a).min(self.end), (self.start + b).min(self.end)));
+            match out.iter_mut().find(|x| (x.start - a).abs() < 0.05 && (x.end - b).abs() < 0.05) {
+                Some(x) => x.takes.push(k),
+                None => out.push(Bar { start: a, end: b, takes: vec![k] }),
+            }
+        }
+        out
+    }
+
+    /// 選んだ範囲の記録が無いバリアントについて、元にした音との違いから範囲を求める。
+    fn measure(&mut self) {
+        for k in 1..self.takes.len() {
+            let n = self.takes[k].pcm.len();
+            if self.takes[k].area.is_some() || n == 0 || self.takes.iter().any(|t| t.pcm.len() != n) {
+                continue;
+            }
+            // 違いが一番狭いものを、元にした音とみなす
+            let new = &self.takes[k].pcm;
+            let near = (0..k).map(|j| {
+                let old = &self.takes[j].pcm;
+                let d = |i: &usize| differ(&new[*i], &old[*i]);
+                // 端は切り替えのときに混ざるので比べない。すぐ内側から違えば、端まで直したものとみなす
+                let inner = BLEND.min(n / 2)..n - BLEND.min(n / 2);
+                let ends = inner.clone().find(d).map(|a| (a, inner.clone().rev().find(d).unwrap() + 1));
+                (j, ends.map(|(a, b)| (if a < 2 * BLEND { 0 } else { a }, if b + 2 * BLEND > n { n } else { b })))
+            });
+            let Some((j, found)) = near.min_by_key(|(_, r)| r.map_or(0, |(a, b)| b - a)) else { continue };
+            let area = match found {
+                None => self.takes[j].area,
+                Some((a, b)) => {
+                    let (a, b) = (sec(a), sec(b));
+                    // なじませる分だけのずれなら、同じ範囲を直したものとみなす
+                    let same = self.takes[1..k].iter().filter_map(|t| t.area).find(|(x, y)| (x - a).abs() < 0.6 && (y - b).abs() < 0.6);
+                    Some(same.unwrap_or((a, b)))
+                }
+            };
+            self.takes[k].area = area;
+        }
     }
 
     /// 範囲の頭から数えた r だけに縮める。
@@ -532,8 +587,13 @@ impl Doc {
             let before = x.start < r.start;
             if x.end <= core.start || x.start >= core.end {
                 if before { r.start = x.end } else { r.end = x.start }
-            } else if s.takes.iter().all(|t| t.pcm.len() == x.len()) {
-                s.crop(if before { 0..x.len() - over } else { over..x.len() });
+            } else {
+                let rest = if before { 0..x.len() - over } else { over..x.len() };
+                // 直した所が残らないバリアントがあるなら、縮めずにまとめる
+                let left = |t: &Take| t.area.is_none_or(|(a, b)| b.min(sec(rest.end)) - a.max(sec(rest.start)) > 0.05);
+                if s.takes.iter().all(|t| t.pcm.len() == x.len() && left(t)) {
+                    s.crop(rest);
+                }
             }
         }
         r
@@ -557,7 +617,9 @@ impl Doc {
                 } else {
                     one.now = one.takes.len();
                 }
-                one.takes.push(cut(&e, Take { id: Take::default().id, pcm: Pcm::default(), ..t.clone() }));
+                let (a, b) = t.area.unwrap_or((0.0, s.end - s.start));
+                let at = s.start - one.start;
+                one.takes.push(cut(&e, Take { id: Take::default().id, pcm: Pcm::default(), area: Some((at + a, at + b)), ..t.clone() }));
             }
         }
         let mut n = 0..;
@@ -589,6 +651,10 @@ impl Doc {
         }
     }
 
+    pub fn measure(&mut self) {
+        self.spots.iter_mut().for_each(Spot::measure);
+    }
+
     /// 今入っているバリアントに、その後の編集を写し取る。
     pub fn settled(&self) -> Doc {
         let mut d = self.clone();
@@ -602,7 +668,7 @@ impl Doc {
                 let r = inner(if new.pcm.len() < t.pcm.len() { &new.pcm } else { &t.pcm });
                 r.end <= r.start || new.pcm[r.clone()].iter().zip(&t.pcm[r]).all(|(a, b)| (a[0] - b[0]).abs() < 1e-5 && (a[1] - b[1]).abs() < 1e-5)
             };
-            *t = if same { Take { lines: new.lines, ..t.clone() } } else { Take { id: Take::default().id, ..new } };
+            *t = if same { Take { lines: new.lines, ..t.clone() } } else { Take { id: Take::default().id, area: new.area.filter(|_| new.pcm.len().abs_diff(t.pcm.len()) <= 4), ..new } };
         }
         d
     }
@@ -654,6 +720,8 @@ impl Doc {
             if c.is_empty() {
                 continue;
             }
+            let mine = c.start.max(core.start)..c.end.min(core.end);
+            let mine = if mine.is_empty() { c.clone() } else { mine };
             let ranges: Vec<Range> = d.spots.iter().map(Spot::range).collect();
             let hit: Vec<usize> = (0..ranges.len()).filter(|i| ranges[*i].start < c.end && c.start < ranges[*i].end).collect();
             let u = hit.iter().fold(c, |u, i| u.start.min(ranges[*i].start)..u.end.max(ranges[*i].end));
@@ -666,7 +734,8 @@ impl Doc {
                 [i] if ranges[i] == u => i,
                 _ => d.join(&hit, u.clone()),
             };
-            d.spots[i].takes.push(new.take(&u, Take { id: Take::default().id, fresh: true, ..like.clone() }));
+            let area = Some((sec(mine.start - u.start), sec(mine.end - u.start)));
+            d.spots[i].takes.push(new.take(&u, Take { id: Take::default().id, fresh: true, area, ..like.clone() }));
             if pick {
                 d.enter(i, d.spots[i].takes.len() - 1);
             }
@@ -960,6 +1029,27 @@ mod tests {
         assert_eq!(marks(&g), [(0.5, 3.5, 1, 2), (3.5, 6.0, 1, 2)]);
         // なじませる分だけの重なりなら、隣はそのまま
         assert_eq!(marks(&add(6.2..8.5, true)), [(2.5, 6.0, 1, 2), (6.0, 9.0, 1, 2)]);
+    }
+
+    #[test]
+    fn 範囲の違うバリアントは別々のバーになる() {
+        let d = Doc { sections: vec![], ..doc() };
+        let add = |d: &Doc, core: std::ops::Range<f32>, v: f32| {
+            let r = samples(core.start - 0.5)..samples(core.end + 0.5);
+            d.add_take(&r, &(samples(core.start)..samples(core.end)), &d.replace(&r, &vec![[v; 2]; r.len()], 0.0), &Take::default(), true)
+        };
+        let bars = |d: &Doc| d.spots.iter().flat_map(Spot::bars).map(|b| ((b.start * 100.0).round() / 100.0, (b.end * 100.0).round() / 100.0, b.takes)).collect::<Vec<_>>();
+        // 同じ範囲をもう一度直しても広がらず、違う範囲は分かれる
+        let e = add(&add(&add(&d, 3.0..6.0, 0.1), 3.0..6.0, 0.2), 4.0..8.0, 0.3);
+        let want = vec![(3.0, 6.0, vec![1, 2]), (4.0, 8.0, vec![3])];
+        assert_eq!((bars(&e), e.spots.len(), e.spots[0].now), (want.clone(), 1, 3));
+        assert_eq!(bars(&e.choose(0, 1).choose(0, 0)), want);
+        assert_eq!(bars(&e.drop_take(0, 2).drop_take(0, 1)), [(4.0, 8.0, vec![1])]);
+        // 範囲を記録していなかった頃のものは、音の違いから求める
+        let mut old = add(&e, 4.5..5.5, 0.4);
+        old.spots[0].takes.iter_mut().for_each(|t| t.area = None);
+        old.measure();
+        assert_eq!(bars(&old), [(2.5, 6.5, vec![1, 2]), (3.5, 8.5, vec![3]), (4.0, 6.0, vec![4])]);
     }
 
     #[test]

@@ -8,7 +8,7 @@ use crate::ui::{self, Kind, Num, NumSpec, spec};
 use crate::theme;
 use gpui::{prelude::*, *};
 use gpui_component::{input::{InputEvent, InputState}, scroll::ScrollableElement};
-use kanadeic_core::edit::{Curve, Doc, History, Line, Range, Spot, Take, samples};
+use kanadeic_core::edit::{Bar, Curve, Doc, History, Line, Range, Spot, Take, samples};
 use kanadeic_core::form::Task;
 use kanadeic_core::generate;
 use kanadeic_core::library::Song;
@@ -115,7 +115,8 @@ pub struct Editor {
     mini: Rc<Cell<Bounds<Pixels>>>,
     menu: Option<Point<Pixels>>,
     /// 開いているバリアントのメニュー(位置と、何番目の範囲か)
-    spot: Option<(Point<Pixels>, usize)>,
+    /// 押した位置、直した所の番号、その中のバーの番号
+    spot: Option<(Point<Pixels>, usize, usize)>,
     /// 開いている歌詞のメニュー(位置と、何行目か)
     words: Option<(Point<Pixels>, usize)>,
     /// 開いている波形のメニュー(位置と、押した所)
@@ -139,8 +140,28 @@ const NUMS: &[(&str, NumSpec, f32)] = &[
 ];
 
 /// バリアントの呼び名。0 番は直す前の音。
+/// バリアントのバーの高さと、一番狭い幅。
+const BAR_H: f32 = 24.;
+const BAR_MIN: f32 = 30.;
+
 fn take_name(k: usize) -> SharedString {
     if k == 0 { tr("元の音") } else { trf("バリアント {}", &[&k.to_string()]) }
+}
+
+/// 重なるものどうしが別の段になるように、上から詰めて段を決める。
+fn lanes(bars: &[(f32, f32)]) -> Vec<usize> {
+    let mut rows: Vec<Vec<(f32, f32)>> = vec![];
+    bars.iter()
+        .map(|&(a, b)| {
+            let free = |r: &Vec<(f32, f32)>| r.iter().all(|(x, y)| b <= x + 0.05 || y - 0.05 <= a);
+            let i = rows.iter().position(free).unwrap_or(rows.len());
+            if i == rows.len() {
+                rows.push(vec![]);
+            }
+            rows[i].push((a, b));
+            i
+        })
+        .collect()
 }
 
 fn secs(n: usize) -> f32 {
@@ -1226,7 +1247,13 @@ impl Editor {
                     .on_click(cx.listener(move |this, _, _, cx| this.select(Some(r.clone()), cx))),
             )
         });
-        let bars = spots.iter().enumerate().filter_map(|(i, p)| self.spot_bar(i, p, cx));
+        let bars: Vec<(usize, usize, Bar)> = spots.iter().enumerate().flat_map(|(i, s)| s.bars().into_iter().enumerate().map(move |(j, b)| (i, j, b))).collect();
+        // 引いて見ているときは、押せる幅まで広げた姿で重なりを見る
+        let wide = self.wave.get().size.width;
+        let least = (span / f64::from(f32::from(if wide > px(0.) { wide } else { px(1000.) }))) as f32 * BAR_MIN;
+        let rows = lanes(&bars.iter().map(|(_, _, b)| (b.start, b.end.max(b.start + least))).collect::<Vec<_>>());
+        let deep = rows.iter().max().map_or(0, |n| n + 1) as f32;
+        let bars: Vec<_> = bars.iter().zip(rows).filter_map(|((i, j, b), n)| Some(self.spot_bar((*i, *j), &spots[*i], b, cx)?.top(px(n as f32 * BAR_H)).h(px(BAR_H - 2.)))).collect();
         let tints = o.hist.now.sections.iter().filter_map(|s| Some(self.slot(s.start, s.end)?.bg(theme::section(align::kind(&s.name)).opacity(0.10))));
         let t = secs(head);
         let lines = o.hist.now.lines.iter().enumerate().filter_map(|(i, l)| {
@@ -1261,7 +1288,7 @@ impl Editor {
             .bg(theme::desk())
             .child(row(20.).children(ticks))
             .when(!o.hist.now.sections.is_empty(), |d| d.child(row(24.).children(sections).on_mouse_down(MouseButton::Right, self.on_here(cx))))
-            .when(!spots.is_empty(), |d| d.child(row(24.).children(bars)))
+            .when(deep > 0., |d| d.child(div().id("bars").flex_none().w_full().max_h(px(BAR_H * 6.)).overflow_y_scroll().child(row(BAR_H * deep).children(bars))))
             .child(
                 div()
                     .id("wave")
@@ -1467,17 +1494,19 @@ impl Editor {
     }
 
     /// 直した所だけを区切ったバー。押すと切り替えのメニューを開く。
-    fn spot_bar(&self, i: usize, s: &Spot, cx: &Context<Self>) -> Option<Stateful<Div>> {
-        let fresh = s.takes.iter().any(|t| t.fresh);
-        let open = self.spot.is_some_and(|o| o.1 == i);
-        let range = s.range();
+    fn spot_bar(&self, (i, j): (usize, usize), s: &Spot, b: &Bar, cx: &Context<Self>) -> Option<Stateful<Div>> {
+        let fresh = b.takes.iter().any(|k| s.takes[*k].fresh);
+        let open = self.spot.is_some_and(|o| (o.1, o.2) == (i, j));
+        let range = samples(b.start)..samples(b.end);
+        // 重なる別のバーのものが入っているときは、どれも入っていない
+        let now = if s.now == 0 { Some(0) } else { b.takes.iter().position(|k| *k == s.now).map(|n| n + 1) };
         // 名前の入りきらない幅なら、数だけにする
-        let wide = (s.end - s.start) as f64 * RATE as f64 > (self.view.1 - self.view.0) * 0.1;
+        let wide = (b.end - b.start) as f64 * RATE as f64 > (self.view.1 - self.view.0) * 0.1;
         Some(
-            self.slot(s.start, s.end)?
-                .id(("spot", i))
+            self.slot(b.start, b.end)?
+                .id(("spot", i * 1000 + j))
                 // 引いて見ているときも、押せる幅を残す
-                .min_w(px(30.))
+                .min_w(px(BAR_MIN))
                 .px(px(5.))
                 .flex()
                 .items_center()
@@ -1487,15 +1516,16 @@ impl Editor {
                 .border_color(theme::accent())
                 .bg(if fresh { theme::fresh() } else { theme::raised() })
                 .when(open, |d| d.bg(theme::picked()))
+                .when(now.is_none(), |d| d.opacity(0.6))
                 .text_size(px(12.))
                 .text_color(theme::accent())
                 .cursor_pointer()
                 .hover(|s| s.bg(theme::hover()))
-                .child(div().flex_none().font_weight(FontWeight::BOLD).child(format!("({})", s.takes.len())))
-                .when(wide, |d| d.child(div().min_w_0().truncate().child(take_name(s.now))))
-                .when(wide && s.takes[s.now].good == Some(true), |d| d.child(ui::icon("thumbs-up", theme::good()).size(px(13.))))
+                .child(div().flex_none().font_weight(FontWeight::BOLD).child(format!("({})", b.takes.len() + 1)))
+                .children(now.filter(|_| wide).map(|n| div().min_w_0().truncate().child(take_name(n))))
+                .when(wide && now.is_some() && s.takes[s.now].good == Some(true), |d| d.child(ui::icon("thumbs-up", theme::good()).size(px(13.))))
                 .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
-                    this.spot = Some((e.position(), i));
+                    this.spot = Some((e.position(), i, j));
                     this.select(Some(range.clone()), cx);
                     cx.notify();
                 })),
@@ -1520,12 +1550,16 @@ impl Editor {
 
     /// 範囲のバリアントを選ぶメニュー。聴き比べられるよう、選んでも閉じない。
     fn render_spot(&self, o: &Open, cx: &Context<Self>) -> Option<AnyElement> {
-        let (at, i) = self.spot?;
+        let (at, i, j) = self.spot?;
         let s = o.hist.now.spots.get(i)?;
-        let items = s.takes.iter().enumerate().map(|(k, t)| {
+        let b = s.bars().into_iter().nth(j)?;
+        let only = b.takes.len() == 1;
+        let (from, to) = (b.start - s.start, b.end - s.start);
+        let items = std::iter::once(0).chain(b.takes).enumerate().map(|(n, k)| {
+            let t = &s.takes[k];
             let on = k == s.now;
-            let name = take_name(k);
-            let words = t.lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join(" / ");
+            let name = take_name(n);
+            let words = t.lines.iter().filter(|l| (from..to).contains(&((l.start + l.end) / 2.))).map(|l| l.text.as_str()).collect::<Vec<_>>().join(" / ");
             let what = if k == 0 { String::new() } else { format!("{}・{}", tr(&t.origin), t.created.format("%H:%M")) };
             div()
                 .id(("take", k))
@@ -1558,6 +1592,9 @@ impl Editor {
                 .child(div().size(px(28.)).flex_none().when(k > 0, |d| {
                     d.child(ui::icon_button(("take-drop", k), "trash", "削除").on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
+                        if only {
+                            this.spot = None;
+                        }
                         this.edit(None, move |d| d.drop_take(i, k), cx);
                     })))
                 }))
@@ -1960,5 +1997,15 @@ impl Render for Editor {
             .children(self.render_spot(o, cx))
             .children(self.render_words(o, cx))
             .children(self.render_here(o, cx))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn 重なるバーは段を分ける() {
+        let rows = |v: &[(f32, f32)]| super::lanes(v);
+        assert_eq!(rows(&[(1.0, 3.0), (3.0, 5.0), (6.0, 7.0)]), [0, 0, 0]);
+        assert_eq!(rows(&[(1.0, 5.0), (2.0, 4.0), (3.0, 6.0), (4.0, 7.0), (5.0, 8.0)]), [0, 1, 2, 1, 0]);
     }
 }
