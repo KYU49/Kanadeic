@@ -451,6 +451,16 @@ pub fn replace_lyrics(lines: &[Line], sections: &[Section], range: (f32, f32), t
     lyrics_text(&v, &secs)
 }
 
+/// モデルが作り直せる単位(0.04 秒)で、範囲をすべて含むように広げる。曲の終わりは越えない。
+fn whole_frames((a, b): (f32, f32), total: f32) -> (f32, f32) {
+    const HZ: f32 = 25.0;
+    let last = (total * HZ + 0.01).floor();
+    let a = (a * HZ + 0.01).floor().min(last - 1.0).max(0.0);
+    let b = (b * HZ - 0.01).ceil().clamp(a + 1.0, last.max(a + 1.0));
+    // エンジンは端数を切り捨てて読むので、わずかに先を指す
+    (((a + 0.05) / HZ), ((b + 0.05) / HZ).min(total))
+}
+
 /// 範囲の中の歌詞。
 pub fn lyrics_in(lines: &[Line], range: (f32, f32)) -> String {
     let v: Vec<&str> = lines
@@ -741,7 +751,7 @@ impl Form {
                     r.lyrics = INSTRUMENTAL.into();
                 }
                 r.task_type = "repaint".into();
-                (r.repainting_start, r.repainting_end) = (start, end);
+                (r.repainting_start, r.repainting_end) = whole_frames((start, end), total);
                 r.set_repaint_mode(&self.repaint_mode, self.repaint_strength);
                 self.inherit(&mut r, s);
                 finish = Finish { normalize: None, fade_in: 0.0, fade_out: 0.0, only: None };
@@ -837,7 +847,7 @@ impl Form {
                 if self.task == Task::AddPart {
                     let (start, end) = if self.range.is_some() { self.range_in(total)? } else { (0.0, total) };
                     if (start, end) != (0.0, total) {
-                        (r.repainting_start, r.repainting_end) = (start, end);
+                        (r.repainting_start, r.repainting_end) = whole_frames((start, end), total);
                         // 範囲の外は元の曲の音のまま返ってくるので、パートだけにする
                         finish.only = Some((start, end));
                         align = false;
@@ -906,12 +916,11 @@ impl Form {
     }
 
     fn range_in(&self, total: f32) -> Result<(f32, f32)> {
-        let (a, b) = self.range.unwrap_or((0.0, 0.0));
-        let (a, b) = (a.max(0.0), b.min(total));
-        if b - a < 0.5 {
-            bail!("作り直す範囲を選んでください(波形の上をドラッグ)");
+        // どんなに短くても、選んであれば直す
+        match self.range.map(|(a, b)| (a.max(0.0), b.min(total))) {
+            Some((a, b)) if a < b => Ok((a, b)),
+            _ => bail!("作り直す範囲を選んでください(波形の上をドラッグ)"),
         }
-        Ok((a, b))
     }
 
     /// 保存済みの曲の設定を、画面の入力に戻す。
@@ -1179,6 +1188,13 @@ mod tests {
         assert_eq!(lyrics_in(&src.lines, (18.0, 30.0)), "b");
         assert!(Form { range: None, ..f.clone() }.plan(&m, Some(&src), vec![], &s).is_err());
         assert!(f.plan(&m, None, vec![], &s).is_err());
+        // どんなに短くても断らず、選んだ所を全部含める
+        let frames = |a: f32, b: f32| {
+            let r = Form { range: Some((a, b)), ..f.clone() }.plan(&m, Some(&src), vec![], &s).unwrap().job.request;
+            assert!(r.repainting_end <= 60.0);
+            ((r.repainting_start * 25.0) as i32, (r.repainting_end * 25.0) as i32)
+        };
+        assert_eq!([frames(3.04, 3.08), frames(20.01, 20.03), frames(20.03, 20.3), frames(59.99, 60.0), frames(0.0, 0.02)], [(76, 77), (500, 501), (500, 508), (1499, 1500), (0, 1)]);
     }
 
     #[test]
@@ -1213,7 +1229,8 @@ mod tests {
         // パートは範囲だけに足せる。反映するなら重ね、しないならパートだけの音にする
         let f = Form { task: Task::AddPart, tracks: vec!["drums".into()], range: Some((10.0, 20.0)), ..Default::default() };
         let p = f.plan(&m, Some(&src), vec![], &s).unwrap();
-        assert_eq!((p.job.request.repainting_start, p.job.request.repainting_end, p.job.finish.only), (10.0, 20.0, Some((10.0, 20.0))));
+        let (a, b) = (p.job.request.repainting_start, p.job.request.repainting_end);
+        assert!((a - 10.0).abs() < 0.01 && (b - 20.0).abs() < 0.01 && p.job.finish.only == Some((10.0, 20.0)));
         let doc = Doc::new(&src.input.pcm, vec![], vec![]);
         let d = p.splice.unwrap().apply(&doc, &vec![[0.3; 2]; 48000 * 60].into()).render();
         assert!((d[48000 * 15][0] - 0.5).abs() < 1e-3 && (d[48000 * 25][0] - 0.2).abs() < 1e-3);

@@ -1,10 +1,15 @@
 //! 本物のエンジンとモデルを使う通し試験。時間と GPU を使うので普段は動かさない。
 //!   KANADEIC_MODELS=<GGUF のフォルダ> cargo test -p kanadeic-core --test real -- --ignored --nocapture
 
+use kanadeic_core::edit::{Doc, Take};
 use kanadeic_core::engine::{Engine, EngineConfig, Source};
+use kanadeic_core::form::{Form, Models, SourceSong, Task};
 use kanadeic_core::generate::{self, Input, Job, Output};
+use kanadeic_core::gpu::{detect, tier};
+use kanadeic_core::models::scan;
 use kanadeic_core::pcm::{Pcm, WavKind};
 use kanadeic_core::request::Request;
+use kanadeic_core::settings::Settings;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::time::Instant;
@@ -146,6 +151,36 @@ fn 元の音を使う機能() {
     let r = b.go("repaint", job("repaint", q));
     b.hear("repaint", &r[0].pcm);
     b.go("extend", job("repaint", Request { repainting_start: 40.0, repainting_end: 60.0, ..t }));
+}
+
+#[test]
+#[ignore]
+fn とても短い範囲も作り直せる() {
+    let b = Bench::new();
+    let src = made(&b);
+    let pcm = src.pcm.clone();
+    let doc = Doc::new(&pcm, vec![], vec![]);
+    let models = Models { local: scan(Path::new(&std::env::var("KANADEIC_MODELS").unwrap())), tier: *tier(detect().as_ref(), ""), settings: Settings::default() };
+    let loud = |v: &[[f32; 2]]| (v.iter().map(|f| f[0] * f[0] + f[1] * f[1]).sum::<f32>() / v.len() as f32).sqrt();
+    for latent in [true, false] {
+        for (a, z) in [(20.0f32, 20.05f32), (25.01, 25.2), (30.0, 30.3)] {
+            let input = Input { latent: src.latent.clone().filter(|_| latent), ..src.clone() };
+            let song = SourceSong { input, request: b.req(&b.turbo), ..Default::default() };
+            let form = Form { task: Task::Repaint, range: Some((a, z)), count: 1.0, seeds: "5".into(), ..Default::default() };
+            let p = form.plan(&models, Some(&song), vec![], &Settings::default()).unwrap();
+            let out = b.go("short", Job { align: false, score: false, ..p.job }).remove(0);
+            let d = generate::land(&doc, &out, p.splice, &Take::default(), true);
+            let new = d.render();
+            let part = |x: f32, y: f32| {
+                let r = (x * 48000.0) as usize..((y * 48000.0) as usize).min(pcm.len());
+                let diff: Vec<[f32; 2]> = new[r.clone()].iter().zip(&pcm[r.clone()]).map(|(p, q)| [p[0] - q[0], p[1] - q[1]]).collect();
+                loud(&diff) / loud(&pcm[r]).max(1e-6)
+            };
+            let bars: Vec<_> = d.spots.iter().flat_map(|s| s.bars()).map(|x| (x.start, x.end)).collect();
+            println!("  潜在表現{latent} {a}〜{z}: 中の違い{:.2} 前{:.3} 後{:.3} 遠く{:.4} バー{bars:?}", part(a, z), part(a - 0.4, a - 0.05), part(z + 0.05, z + 0.4), part(1.0, a - 1.0));
+            assert!(part(a, z) > 0.05 && part(1.0, a - 1.0) == 0.0);
+        }
+    }
 }
 
 #[test]
