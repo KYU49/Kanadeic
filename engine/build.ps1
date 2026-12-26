@@ -1,15 +1,16 @@
 ﻿# 音楽生成エンジン(acestep.cpp)と、翻訳・作詞用の llama.cpp を取得してビルドし、engine\bin に置く。
 #   .\engine\build.ps1            このPCのNVIDIA GPU向け
-#   .\engine\build.ps1 -AllGpus   いろいろなNVIDIA GPUで動く配布用(時間がかかる)
+#   .\engine\build.ps1 -AllGpus   いろいろなNVIDIA GPUとCPUで動く配布用(時間がかかる。engine\bin-all に置く)
 #   .\engine\build.ps1 -Vulkan    AMD / Intel向け(Vulkan SDKが必要)
 param([switch]$AllGpus, [switch]$Vulkan)
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
 $src = Join-Path $root 'src'
-$build = Join-Path $root 'build'
+$all = if ($AllGpus) { '-all' } else { '' }
+$build = Join-Path $root "build$all"
 $commit = 'dea01b490beb0a58dfd6d4b8d37bfb8392236176'
 $llama = Join-Path $root 'llama'
-$llamaBuild = Join-Path $root 'llama-build'
+$llamaBuild = Join-Path $root "llama-build$all"
 $llamaTag = 'v1.2.0'
 
 if (-not (Test-Path (Join-Path $src 'CMakeLists.txt'))) {
@@ -41,6 +42,8 @@ else {
     $flags += ' -DGGML_CUDA=ON'
     if (-not $AllGpus) { $flags += ' -DCMAKE_CUDA_ARCHITECTURES=native' }
 }
+# 切らないと、GPU も CPU もこのPC専用になる
+if ($AllGpus) { $flags += ' -DGGML_NATIVE=OFF' }
 # 1 つの実行ファイルにまとめる(ggml の DLL が acestep.cpp のものとぶつからないように)
 $llamaFlags = "$flags -DBUILD_SHARED_LIBS=OFF -DLLAMA_BUILD_IS_DEV=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_APP=OFF -DLLAMA_BUILD_UI=OFF -DLLAMA_USE_PREBUILT_UI=OFF -DLLAMA_OPENSSL=OFF"
 $bat = Join-Path $env:TEMP 'kanadeic-engine-build.cmd'
@@ -55,7 +58,7 @@ cmake --build "$llamaBuild" --target llama-server || exit /b 1
 cmd /c $bat
 if ($LASTEXITCODE) { throw 'ビルドに失敗しました' }
 
-$bin = Join-Path $root 'bin'
+$bin = Join-Path $root "bin$all"
 New-Item -ItemType Directory -Force $bin | Out-Null
 Copy-Item (Join-Path $build 'ace-server.exe'), (Join-Path $build 'mp3-codec.exe') $bin -Force
 Get-ChildItem $build -Recurse -Filter 'ggml*.dll' | Copy-Item -Destination $bin -Force

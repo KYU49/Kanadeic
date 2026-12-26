@@ -1,9 +1,12 @@
 /target
 /engine/src
 /engine/build
+/engine/build-all
 /engine/llama
 /engine/llama-build
+/engine/llama-build-all
 /engine/bin
+/engine/bin-all
 /engine/*.log
 /dist
-/Kanadeic.zip
+/Kanadeic-*.zip
