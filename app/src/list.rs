@@ -262,9 +262,14 @@ impl SongList {
         };
         let checked = self.picked.contains(&s.id);
         let id = |s: &Song| s.id.clone();
-        let (a, b, c, d, e, f, g) = (id(s), id(s), id(s), id(s), id(s), id(s), id(s));
+        let (a, b, c, d, f, g) = (id(s), id(s), id(s), id(s), id(s), id(s));
         let title: AnyElement = match &self.rename {
-            Some((r, input, _)) if *r == s.id => div().w(px(280.)).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(ui::input(input)).into_any_element(),
+            Some((r, input, _)) if *r == s.id => div()
+                .w(px(280.))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, _, cx| this.finish_rename(cx)))
+                .child(ui::input(input))
+                .into_any_element(),
             _ => ui::full(("title", i), s.title.clone()).font_weight(FontWeight::BOLD).text_size(px(14.)).into_any_element(),
         };
         let sub = if s.is_instrumental() { if s.prompt.is_empty() { s.request.caption.clone() } else { s.prompt.clone() } } else { s.request.lyrics.lines().filter(|l| !l.trim().is_empty() && !l.starts_with('[')).take(3).collect::<Vec<_>>().join(" / ") };
@@ -341,10 +346,6 @@ impl SongList {
                     this.studio.update(cx, |s, cx| s.update_song(&d, |s| s.favorite = !s.favorite, cx));
                 })),
             )
-            .child(ui::icon_button(("rename", i), "pencil", "名前を変える").on_click(cx.listener(move |this, _, w, cx| {
-                cx.stop_propagation();
-                this.begin_rename(e.clone(), w, cx);
-            })))
             .child(ui::icon_button(("delete", i), "trash", "ごみ箱へ移す").on_click(cx.listener(move |this, _, _, cx| {
                 cx.stop_propagation();
                 this.studio.update(cx, |s, cx| s.delete(std::slice::from_ref(&f), cx));
@@ -387,7 +388,15 @@ impl SongList {
                     v.push(ui::menu_item(("begin", i), "audio-lines", t.label()).on_click(cx.listener(move |this, _, _, cx| this.act(ListEvent::Begin(t, id.clone()), cx))).into_any_element());
                 }
                 v.push(div().h(px(1.)).my(px(5.)).bg(theme::line()).into_any_element());
-                let (a, b, c, d, e) = (id.clone(), id.clone(), id.clone(), id.clone(), id.clone());
+                let (a, b, c, d, e, f) = (id.clone(), id.clone(), id.clone(), id.clone(), id.clone(), id.clone());
+                v.push(
+                    ui::menu_item("m-rename", "pencil", "名前を変える")
+                        .on_click(cx.listener(move |this, _, w, cx| {
+                            this.menu = None;
+                            this.begin_rename(f.clone(), w, cx);
+                        }))
+                        .into_any_element(),
+                );
                 v.push(ui::menu_item("m-ref", "music", "参考にする音に加える").on_click(cx.listener(move |this, _, _, cx| this.act(ListEvent::Reference(a.clone()), cx))).into_any_element());
                 v.push(ui::menu_item("m-restore", "sliders-horizontal", "設定を「曲づくり」の欄にコピー").on_click(cx.listener(move |this, _, _, cx| this.act(ListEvent::Restore(b.clone()), cx))).into_any_element());
                 v.push(ui::menu_item("m-inspect", "gauge", "歌詞の位置と点数を調べる").on_click(cx.listener(move |this, _, _, cx| this.inspect(&c, cx))).into_any_element());
