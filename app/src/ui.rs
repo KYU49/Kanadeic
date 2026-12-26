@@ -5,6 +5,7 @@ use gpui::{prelude::*, *};
 use gpui_component::{
     Disableable, IndexPath, Sizable,
     button::{Button, ButtonVariants},
+    checkbox::Checkbox,
     input::{Input, InputEvent, InputState},
     searchable_list::{SearchableListItem, SearchableVec},
     select::{Select, SelectEvent, SelectState},
@@ -221,6 +222,14 @@ pub fn toggle(id: impl Into<ElementId>, label: &str, on: bool, f: impl Fn(&bool,
         .min_h(px(26.))
         .child(self::label(label).text_size(px(12.5)).min_w_0())
         .child(Switch::new(id).small().checked(on).on_click(f))
+}
+
+/// チェックボックス。wide でなければ、名前はマウスを乗せたときに出す。
+pub fn check(id: &'static str, label: &str, wide: bool, on: bool, f: impl Fn(&bool, &mut Window, &mut App) + 'static) -> Stateful<Div> {
+    let b = Checkbox::new(id).small().checked(on).tab_stop(false).on_click(f);
+    let name = tr(label);
+    let d = div().id((id, 0usize)).flex_none().text_size(px(12.5));
+    if wide { d.child(b.label(name)) } else { d.child(b).tooltip(balloon(name)) }
 }
 
 /// 本文より上に重ねる枠。

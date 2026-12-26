@@ -86,6 +86,8 @@ impl Shell {
             }),
         ];
         let page = if studio.read(cx).models().has(kanadeic_core::gpu::Role::Turbo) { studio.read(cx).kept("page") } else { Page::Settings };
+        let s = studio.read(cx);
+        s.player.set_back(page == Page::Edit && s.settings.play_back);
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         let me = cx.entity().downgrade();
@@ -111,7 +113,10 @@ impl Shell {
             self.editor.update(cx, |ed, cx| ed.save(cx));
         }
         self.page = p;
-        self.studio.update(cx, |s, _| s.keep("page", p));
+        self.studio.update(cx, |s, _| {
+            s.keep("page", p);
+            s.player.set_back(p == Page::Edit && s.settings.play_back);
+        });
         cx.notify();
     }
 

@@ -126,6 +126,8 @@ pub struct Editor {
     /// 歌詞欄の送りと、最後に送った行(歌っている行か、次に歌う行)
     words_at: ScrollHandle,
     line: Option<usize>,
+    /// 前に見たとき、再生中だったか
+    rolling: bool,
     _subs: Vec<Subscription>,
 }
 
@@ -246,6 +248,7 @@ impl Editor {
             typing: None,
             words_at: ScrollHandle::new(),
             line: None,
+            rolling: false,
             _subs,
         };
         // 前に開いていた曲と範囲から始める
@@ -539,7 +542,10 @@ impl Editor {
             (s.player.playing(), s.player.position() as f64)
         };
         let w = self.view.1 - self.view.0;
-        if playing && (p < self.view.0 || p > self.view.1) {
+        // 止まって始めた位置へ戻ったときも、そこを見せる
+        let moved = playing || self.rolling;
+        self.rolling = playing;
+        if moved && (p < self.view.0 || p > self.view.1) {
             self.set_view(p - w * 0.05, w);
         }
     }
@@ -1288,7 +1294,7 @@ impl Editor {
             .bg(theme::desk())
             .child(row(20.).children(ticks))
             .when(!o.hist.now.sections.is_empty(), |d| d.child(row(24.).children(sections).on_mouse_down(MouseButton::Right, self.on_here(cx))))
-            .when(deep > 0., |d| d.child(div().id("bars").flex_none().w_full().max_h(px(BAR_H * 6.)).overflow_y_scroll().child(row(BAR_H * deep).children(bars))))
+            .when(deep > 0., |d| d.child(div().id("bars").flex_shrink(1.).min_h(px(BAR_H)).w_full().max_h(px(BAR_H * 6.)).overflow_y_scroll().child(row(BAR_H * deep).children(bars))))
             .child(
                 div()
                     .id("wave")
@@ -1875,6 +1881,10 @@ impl Editor {
         let playing = self.mine(cx) && self.studio.read(cx).player.playing();
         let sel = self.sel.as_ref().map(|r| format!("{} 〜 {}({} 秒)", ui::clock1(secs(r.start)), ui::clock1(secs(r.end)), format_args!("{:.1}", secs(r.len()))));
         let original = self.studio.read(cx).library().has_original(&id);
+        // 狭いときは、ほかでも分かるものから省く
+        let width = f32::from(self.wave.get().size.width);
+        let (roomy, tight) = (width == 0. || width >= 1000., width > 0. && width < 760.);
+        let back = self.studio.read(cx).settings.play_back;
         div()
             .flex()
             .items_center()
@@ -1889,8 +1899,8 @@ impl Editor {
                     .text_size(px(17.))
                     .font_weight(FontWeight::BOLD),
             )
-            .child(ui::hint(ui::clock1(o.hist.now.seconds())))
-            .when_some(sel, |d, s| {
+            .when(!tight, |d| d.child(ui::hint(ui::clock1(o.hist.now.seconds()))))
+            .when_some(sel.filter(|_| !tight), |d, s| {
                 let clear = ui::tinted_button("unselect", "x", theme::accent(), "選択をやめる").size(px(22.)).on_click(cx.listener(|this, _, _, cx| this.select(None, cx)));
                 d.child(div().flex().flex_none().items_center().gap(px(2.)).pl(px(8.)).pr(px(2.)).rounded(px(4.)).bg(theme::picked()).text_size(px(12.5)).text_color(theme::accent()).child(s).child(clear))
             })
@@ -1904,6 +1914,14 @@ impl Editor {
                 cx.notify();
             })))
             .child(ui::plain_button(ui::button("save", if clean { "保存済み" } else { "保存" }, if clean { Kind::Outline } else { Kind::Primary }), !clean).on_click(cx.listener(|this, _, _, cx| this.save(cx))))
+            .child(ui::check("play-back", "止めたら開始位置へ", roomy, back, cx.listener(|this, on: &bool, _, cx| {
+                this.studio.update(cx, |s, cx| {
+                    s.settings.play_back = *on;
+                    s.save_settings();
+                    s.player.set_back(*on);
+                    cx.notify();
+                });
+            })))
             .child(ui::icon_button("rewind", "chevron-first", "先頭に戻る (Home)").on_click(cx.listener(|this, _, _, cx| {
                 this.hold(cx);
                 this.seek_edge(false, cx);

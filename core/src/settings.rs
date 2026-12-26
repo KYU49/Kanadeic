@@ -23,6 +23,8 @@ pub struct Settings {
     pub dark: bool,
     /// 曲が終わったら次の曲へ進む
     pub play_next: bool,
+    /// 編集画面で止めたら、再生を始めた位置へ戻る
+    pub play_back: bool,
     /// 段階ごとに使うモデル(空なら GPU から自動)
     pub turbo_model: String,
     pub sft_model: String,
@@ -73,6 +75,7 @@ impl Default for Settings {
             language: "ja".into(),
             dark: false,
             play_next: false,
+            play_back: false,
             turbo_model: String::new(),
             sft_model: String::new(),
             base_model: String::new(),

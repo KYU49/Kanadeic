@@ -19,6 +19,27 @@ struct State {
     /// 再生・停止のプチ音を防ぐための今の音量
     env: f32,
     finished: bool,
+    /// 止まったら、再生を始めた位置へ戻る
+    back: bool,
+    /// 再生を始めた位置
+    from: f64,
+    /// 止まった位置。戻った後も、音はここから小さくして消す
+    tail: Option<f64>,
+}
+
+impl State {
+    fn start(&mut self) {
+        self.playing = !self.pcm.is_empty();
+        self.from = self.pos;
+        self.tail = None;
+    }
+
+    fn stop(&mut self) {
+        if std::mem::take(&mut self.playing) && self.back {
+            self.tail = Some(self.pos);
+            self.pos = self.from;
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -72,6 +93,7 @@ impl Player {
         self.with(|s| {
             if keep {
                 s.pos = s.pos.min(pcm.len() as f64);
+                s.from = s.from.min(pcm.len() as f64);
                 // 範囲だけの再生中にバリアントを替えても、範囲の終わりで止まる
                 s.stop_at = s.stop_at.filter(|e| *e <= pcm.len());
             } else {
@@ -81,6 +103,7 @@ impl Player {
                 s.stop_at = None;
                 s.env = 0.0;
             }
+            s.tail = None;
             s.finished = false;
             s.pcm = pcm;
         });
@@ -93,7 +116,7 @@ impl Player {
             }
             s.stop_at = None;
             s.finished = false;
-            s.playing = !s.pcm.is_empty();
+            s.start();
         });
     }
 
@@ -103,12 +126,18 @@ impl Player {
             s.pos = a as f64;
             s.stop_at = Some(b);
             s.finished = false;
-            s.playing = b > a;
+            s.start();
+            s.playing &= b > a;
         });
     }
 
     pub fn pause(&self) {
-        self.with(|s| s.playing = false);
+        self.with(State::stop);
+    }
+
+    /// 止まったときに、再生を始めた位置へ戻るか。
+    pub fn set_back(&self, on: bool) {
+        self.with(|s| s.back = on);
     }
 
     pub fn toggle(&self) {
@@ -118,6 +147,7 @@ impl Player {
     pub fn seek(&self, sample: usize) {
         self.with(|s| {
             s.pos = sample.min(s.pcm.len()) as f64;
+            (s.from, s.tail) = (s.pos, None);
             s.stop_at = None;
             s.env = 0.0;
         });
@@ -187,7 +217,7 @@ fn fill(s: &mut State, out: &mut [f32], ch: usize, step: f64) {
             f.fill(0.0);
             continue;
         }
-        let v = sample(&s.pcm, s.pos);
+        let v = sample(&s.pcm, s.tail.unwrap_or(s.pos));
         let v = [v[0] * s.env, v[1] * s.env];
         match f {
             [m] => *m = (v[0] + v[1]) * 0.5,
@@ -199,8 +229,9 @@ fn fill(s: &mut State, out: &mut [f32], ch: usize, step: f64) {
         s.pos += step;
         if let Some(end) = s.stop_at {
             if s.pos >= end as f64 {
-                s.playing = false;
                 s.stop_at = None;
+                s.stop();
+                continue;
             }
         } else if let Some((a, b)) = s.repeat
             && s.pos >= b as f64
@@ -209,8 +240,8 @@ fn fill(s: &mut State, out: &mut [f32], ch: usize, step: f64) {
             s.pos = a as f64;
         }
         if s.pos >= s.pcm.len() as f64 {
-            s.playing = false;
             s.finished = true;
+            s.stop();
         }
     }
 }
@@ -250,5 +281,40 @@ mod tests {
         let mut s = State { pos: 900.0, ..state() };
         fill(&mut s, &mut out, 2, 1.0);
         assert!(!s.playing && s.finished);
+    }
+
+    #[test]
+    fn 止めると再生を始めた位置へ戻る() {
+        let mut out = vec![0.0; 600];
+        let p = Player { state: Arc::new(Mutex::new(State { playing: false, ..state() })), error: Default::default() };
+        let mut run = || fill(&mut p.state.lock().unwrap(), &mut out, 2, 1.0);
+        // 戻らない設定なら、その場で止まる
+        p.seek(100);
+        p.play();
+        run();
+        p.toggle();
+        assert_eq!((p.playing(), p.position()), (false, 400));
+        p.set_back(true);
+        p.toggle();
+        run();
+        p.toggle();
+        assert_eq!((p.playing(), p.position()), (false, 400));
+        // もう一度止めても動かない。消えていく音は、止まった所のもの
+        p.pause();
+        assert_eq!((p.position(), p.state.lock().unwrap().tail), (400, Some(700.0)));
+        // 再生中に位置を動かしたら、そこが始めた位置になる
+        p.play();
+        p.seek(200);
+        run();
+        p.pause();
+        assert_eq!(p.position(), 200);
+        // 範囲の終わりと曲の終わりで止まったときも戻る
+        p.play_range(300, 450);
+        run();
+        assert_eq!((p.playing(), p.position()), (false, 300));
+        p.seek(900);
+        p.play();
+        run();
+        assert_eq!((p.playing(), p.position(), p.take_finished()), (false, 900, true));
     }
 }
