@@ -1500,6 +1500,18 @@ impl Editor {
         let range = samples(b.start)..samples(b.end);
         // 重なる別のバーのものが入っているときは、どれも入っていない
         let now = if s.now == 0 { Some(0) } else { b.takes.iter().position(|k| *k == s.now).map(|n| n + 1) };
+        // 枠の色は、入っているものの印。どれも入っていなければ、良いものがあるか、全て悪いか
+        let mark = match now {
+            Some(_) => s.takes[s.now].good,
+            None if b.takes.iter().any(|k| s.takes[*k].good == Some(true)) => Some(true),
+            None if b.takes.iter().all(|k| s.takes[*k].good == Some(false)) => Some(false),
+            None => None,
+        };
+        let color = match mark {
+            Some(true) => theme::good(),
+            Some(false) => theme::muted(),
+            None => theme::accent(),
+        };
         // 名前の入りきらない幅なら、数だけにする
         let wide = (b.end - b.start) as f64 * RATE as f64 > (self.view.1 - self.view.0) * 0.1;
         Some(
@@ -1513,17 +1525,17 @@ impl Editor {
                 .gap(px(5.))
                 .rounded(px(4.))
                 .border_1()
-                .border_color(theme::accent())
+                .when(mark.is_some(), |d| d.border_2())
+                .border_color(color)
                 .bg(if fresh { theme::fresh() } else { theme::raised() })
                 .when(open, |d| d.bg(theme::picked()))
                 .when(now.is_none(), |d| d.opacity(0.6))
                 .text_size(px(12.))
-                .text_color(theme::accent())
+                .text_color(color)
                 .cursor_pointer()
                 .hover(|s| s.bg(theme::hover()))
                 .child(div().flex_none().font_weight(FontWeight::BOLD).child(format!("({})", b.takes.len() + 1)))
                 .children(now.filter(|_| wide).map(|n| div().min_w_0().truncate().child(take_name(n))))
-                .when(wide && now.is_some() && s.takes[s.now].good == Some(true), |d| d.child(ui::icon("thumbs-up", theme::good()).size(px(13.))))
                 .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
                     this.spot = Some((e.position(), i, j));
                     this.select(Some(range.clone()), cx);
