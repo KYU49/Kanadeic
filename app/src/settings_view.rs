@@ -13,6 +13,7 @@ use kanadeic_core::gpu::{Role, TEXTS, TIERS, text_file};
 use kanadeic_core::models::{self, Kind as ModelKind};
 use kanadeic_core::settings::Settings;
 use kanadeic_core::train;
+use kanadeic_core::update::VERSION;
 use std::collections::HashMap;
 use std::path::PathBuf;
 
@@ -115,7 +116,7 @@ impl SettingsView {
             }
             s.save_settings();
             if key == "language" {
-                s.say(tr("言語は、次に開いたときにすべて切り替わります"));
+                s.say(tr("すべての表示が切り替わるのは、次回の起動からです"));
             }
             cx.emit(Event::Settings);
             cx.notify();
@@ -172,7 +173,7 @@ impl SettingsView {
             let note = if vram < *need { "この GPU に収まらず遅い" } else { note };
             let mut t = format!("Gemma 4 {size} · {} · {}", ui::bytes(bytes), tr(note));
             if have(&name) {
-                t += &format!(" · {}", tr("あり"));
+                t += &format!(" · {}", tr("ダウンロード済み"));
             }
             v.push((name, t));
         }
@@ -271,7 +272,7 @@ impl SettingsView {
 
     fn dir_row(&self, label: &str, path: String, d: Dir, cx: &Context<Self>) -> Div {
         let id = SharedString::from(format!("dir-{}", d as u8));
-        row(label).child(div().flex_1().min_w_0().truncate().text_size(px(12.5)).child(path)).child(ui::button(id, "変える", Kind::Outline).on_click(cx.listener(move |this, _, _, cx| this.choose_dir(d, cx))))
+        row(label).child(div().flex_1().min_w_0().truncate().text_size(px(12.5)).child(path)).child(ui::button(id, "変更", Kind::Outline).on_click(cx.listener(move |this, _, _, cx| this.choose_dir(d, cx))))
     }
 
     fn render_models(&self, cx: &Context<Self>) -> Div {
@@ -308,7 +309,7 @@ impl SettingsView {
             let size = models::catalog().iter().find(|e| e.name == name).map_or(0, |e| e.size);
             let d = list.iter().find(|d| d.name == name && !d.finished);
             let state: AnyElement = if have(&name) {
-                div().text_size(px(12.5)).text_color(theme::accent()).child(tr("あり")).into_any_element()
+                div().text_size(px(12.5)).text_color(theme::accent()).child(tr("ダウンロード済み")).into_any_element()
             } else if let Some(d) = d {
                 match &d.error {
                     Some(e) => div().max_w(px(260.)).truncate().text_size(px(12.)).text_color(theme::danger()).child(e.clone()).into_any_element(),
@@ -316,7 +317,7 @@ impl SettingsView {
                 }
             } else {
                 let n = name.clone();
-                ui::button(("get", i), "取得", Kind::Outline).on_click(cx.listener(move |this, _, _, cx| this.studio.update(cx, |s, cx| s.download(vec![n.clone()], cx)))).into_any_element()
+                ui::button(("get", i), "ダウンロード", Kind::Outline).on_click(cx.listener(move |this, _, _, cx| this.studio.update(cx, |s, cx| s.download(vec![n.clone()], cx)))).into_any_element()
             };
             div()
                 .flex()
@@ -354,7 +355,7 @@ impl SettingsView {
                     .child(ui::button("text-file", "ファイルを選ぶ", Kind::Outline).on_click(cx.listener(|this, _, _, cx| this.choose_text(cx)))),
             )
             .when(!missing.is_empty() && !busy, |d| {
-                d.child(div().flex().child(ui::button("get-all", "必要なモデルをまとめて取得", Kind::Primary).on_click(cx.listener(move |this, _, _, cx| {
+                d.child(div().flex().child(ui::button("get-all", "必要なモデルをまとめてダウンロード", Kind::Primary).on_click(cx.listener(move |this, _, _, cx| {
                     let m = missing.clone();
                     this.studio.update(cx, |s, cx| s.download(m, cx))
                 }))))
@@ -363,7 +364,7 @@ impl SettingsView {
             .when(busy, |d| {
                 let (a, b) = list.iter().fold((0, 0), |t, d| (t.0 + d.done, t.1 + d.total));
                 d.child(
-                    row("取得中")
+                    row("ダウンロード中")
                         .child(div().flex_1().child(ui::bar(a as f32 / b.max(1) as f32)))
                         .child(ui::hint(format!("{} / {}", ui::bytes(a), ui::bytes(b))))
                         .child(ui::button("stop-dl", "止める", Kind::Outline).on_click(cx.listener(|this, _, _, cx| this.studio.update(cx, |s, _| s.stop_downloads())))),
@@ -375,7 +376,7 @@ impl SettingsView {
                 cx.notify();
             }))))
             .child(ui::caption("品質ごとに使うモデル"))
-            .children([("turbo", "速い・標準"), ("sft", "高品質"), ("base", "パートごと"), ("lm", "設計図(LM)"), ("vae", "音声の復元(VAE)")].map(|(k, l)| row(l).child(div().w(px(360.)).child(self.picks[k].clone()))))
+            .children([("turbo", "速い・標準"), ("sft", "高品質"), ("base", "パートごと"), ("lm", "設計図(LM)"), ("vae", "VAE")].map(|(k, l)| row(l).child(div().w(px(360.)).child(self.picks[k].clone()))))
     }
 
     fn render_engine(&self, cx: &Context<Self>) -> Div {
@@ -384,9 +385,9 @@ impl SettingsView {
         let log = s.engine.log_tail(200);
         section("生成エンジン")
             .child(self.dir_row("エンジンの場所", engine, Dir::Engine, cx))
-            .child(row("計算する装置").child(div().w(px(260.)).child(self.picks["device"].clone())))
+            .child(row("使用するデバイス").child(div().w(px(260.)).child(self.picks["device"].clone())))
             .child(self.toggle("keep", "モデルを読み込んだままにする", s.settings.keep_loaded, cx, |s, v| s.keep_loaded = v))
-            .child(row("復元の区切り").child(div().w(px(120.)).child(self.picks["vae_chunk"].clone())))
+            .child(row("VAE の分割サイズ").child(div().w(px(120.)).child(self.picks["vae_chunk"].clone())))
             .child(
                 row(if s.engine.is_running() { "動いています" } else { "止まっています" })
                     .child(ui::button("stop-engine", "エンジンを止める", Kind::Outline).on_click(cx.listener(|this, _, _, cx| {
@@ -395,7 +396,7 @@ impl SettingsView {
                             cx.notify();
                         })
                     })))
-                    .child(ui::chip("show-log", "記録を見る", self.show_log).on_click(cx.listener(|this, _, _, cx| {
+                    .child(ui::chip("show-log", "ログを見る", self.show_log).on_click(cx.listener(|this, _, _, cx| {
                         this.show_log = !this.show_log;
                         cx.notify();
                     }))),
@@ -405,11 +406,11 @@ impl SettingsView {
 
     fn render_after(&self, cx: &Context<Self>) -> Div {
         let s = &self.studio.read(cx).settings;
-        section("作るとき")
+        section("生成")
             .child(self.toggle("translate", "説明を英語に直して渡す", s.translate, cx, |s, v| s.translate = v))
             .child(self.toggle("auto-lrc", "歌詞の位置と曲の構成を調べる", s.auto_lrc, cx, |s, v| s.auto_lrc = v))
-            .child(self.toggle("auto-score", "出来に点数を付ける", s.auto_score, cx, |s, v| s.auto_score = v))
-            .child(row("点数の付け方").child(div().w(px(160.)).child(self.picks["score_scale"].clone())))
+            .child(self.toggle("auto-score", "できた曲を採点する", s.auto_score, cx, |s, v| s.auto_score = v))
+            .child(row("採点の厳しさ").child(div().w(px(160.)).child(self.picks["score_scale"].clone())))
             .child(self.toggle("cd-rate", "書き出しを 44.1 kHz にする", s.cd_rate, cx, |s, v| s.cd_rate = v))
             .child(self.toggle("export-json", "書き出しに JSON も添える", s.export_json, cx, |s, v| s.export_json = v))
             .child(self.dir_row("曲の保存場所", s.library_dir.display().to_string(), Dir::Library, cx))
@@ -419,7 +420,7 @@ impl SettingsView {
         let s = &self.studio.read(cx).settings;
         let v = train::adapters(&s.adapters_dir);
         section("LoRA")
-            .child(self.dir_row("置き場所", s.adapters_dir.display().to_string(), Dir::Adapters, cx))
+            .child(self.dir_row("保存場所", s.adapters_dir.display().to_string(), Dir::Adapters, cx))
             .child(if v.is_empty() { ui::hint(tr("まだありません")) } else { ui::hint(v.join(" / ")) })
             .child(
                 div()
@@ -437,13 +438,13 @@ impl SettingsView {
         let copy = |id: &'static str, label: &str, text: String| {
             ui::button(id, label, Kind::Outline).on_click(cx.listener(move |this, _, _, cx| {
                 cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
-                this.studio.update(cx, |s, _| s.say(tr("写しました。貼り付けて使ってください")));
+                this.studio.update(cx, |s, _| s.say(tr("コピーしました")));
             }))
         };
         let exe = std::env::current_exe().unwrap_or_default().display().to_string();
         let config = serde_json::json!({ "mcpServers": { "kanadeic": { "command": exe, "args": ["--mcp"] } } });
         section("外部連携(API・MCP)")
-            .child(ui::toggle("api", "依頼を受け付ける", on, cx.listener(|this, v: &bool, _, cx| {
+            .child(ui::toggle("api", "外部からの操作を受け付ける", on, cx.listener(|this, v: &bool, _, cx| {
                 this.studio.update(cx, |s, cx| {
                     s.settings.api = *v;
                     s.save_settings();
@@ -453,15 +454,15 @@ impl SettingsView {
             })))
             .when(on, |d| {
                 d.child(row("ポート").child(div().w(px(100.)).child(ui::input(&self.port))))
-                    .child(row("API の場所").child(ui::hint(if open { format!("http://127.0.0.1:{port}/api").into() } else { tr("開けていません。ほかの番号を試してください") })))
+                    .child(row("API の場所").child(ui::hint(if open { format!("http://127.0.0.1:{port}/api").into() } else { tr("このポートは使えません。ほかの番号を試してください") })))
                     .child(row("MCP の場所").child(ui::hint(format!("http://127.0.0.1:{port}/mcp"))))
                     .child(
                         div()
                             .flex()
                             .flex_wrap()
                             .gap_2()
-                            .child(copy("copy-claude", "Claude Code に登録する命令を写す", format!("claude mcp add --transport http kanadeic http://127.0.0.1:{port}/mcp")))
-                            .child(copy("copy-mcp", "MCP の設定(JSON)を写す", serde_json::to_string_pretty(&config).unwrap_or_default())),
+                            .child(copy("copy-claude", "Claude Code への登録コマンドをコピー", format!("claude mcp add --transport http kanadeic http://127.0.0.1:{port}/mcp")))
+                            .child(copy("copy-mcp", "MCP の設定(JSON)をコピー", serde_json::to_string_pretty(&config).unwrap_or_default())),
                     )
             })
     }
@@ -470,7 +471,7 @@ impl SettingsView {
         let dark = self.studio.read(cx).settings.dark;
         section("画面").child(row("言語").child(div().w(px(200.)).child(self.picks["language"].clone()))).child(ui::toggle(
             "dark",
-            "暗い画面にする",
+            "ダークモード",
             dark,
             cx.listener(|this, v: &bool, _, cx| {
                 let v = *v;
@@ -482,6 +483,13 @@ impl SettingsView {
                 theme::apply(v, &lang, cx);
             }),
         ))
+    }
+
+    fn render_version(&self, cx: &Context<Self>) -> Div {
+        let on = self.studio.read(cx).settings.update_check;
+        section("バージョン情報")
+            .child(row(VERSION).child(ui::button("check-update", "更新を確認", Kind::Outline).on_click(cx.listener(|this, _, _, cx| this.studio.update(cx, |s, _| s.check_update(true))))))
+            .child(self.toggle("update-check", "起動時に更新を確認する", on, cx, |s, v| s.update_check = v))
     }
 
     fn toggle(&self, id: &'static str, label: &str, on: bool, cx: &Context<Self>, f: fn(&mut Settings, bool)) -> Div {
@@ -530,7 +538,8 @@ impl Render for SettingsView {
                     .child(self.render_adapters(cx))
                     .child(self.render_api(cx))
                     .child(self.render_engine(cx))
-                    .child(self.render_look(cx)),
+                    .child(self.render_look(cx))
+                    .child(self.render_version(cx)),
             ),
         )
     }

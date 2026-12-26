@@ -40,11 +40,11 @@
 最大まで上げる	Normalize	提升到最大	최대까지 올리기
 直線	Linear	直线	직선
 なめらか	Smooth	平滑	부드럽게
-急に	Sharp	陡峭	급하게
+急	Sharp	陡峭	급하게
 だんだん大きく	Fade in	淡入	점점 크게
 だんだん小さく	Fade out	淡出	점점 작게
-曲全体に掛ける	Apply to the whole song	应用到整首歌	곡 전체에 적용
-掛ける	Apply	应用	적용
+曲全体に適用	Apply to the whole song	应用到整首歌	곡 전체에 적용
+適用	Apply	应用	적용
 雰囲気を変える	Change the mood	改变氛围	분위기 바꾸기
 パートを抜き出す	Extract a part	提取声部	파트 추출
 続きを作る	Extend	续写	이어서 만들기
@@ -57,14 +57,14 @@
 {} 点(説明 {} / 歌詞 {} / 構成 {})	{} pts (caption {} / lyrics {} / structure {})	{} 分（描述 {} / 歌词 {} / 结构 {}）	{}점(설명 {} / 가사 {} / 구성 {})
 この曲について	About this song	关于这首歌	이 곡에 대하여
 雰囲気	Mood	氛围	분위기
-送った説明	Sent prompt	发送的描述	보낸 설명
-入れない	Avoid	排除	제외
+AI への説明	Sent prompt	发送的描述	보낸 설명
+除外するもの	Avoid	排除	제외
 BPM・キー	BPM / key	BPM / 调	BPM·키
 作った日	Created	创建日期	만든 날짜
 作り方	Made by	制作方式	만든 방법
 点数	Score	评分	점수
 モデル	Model	模型	모델
-かかった	Took	用时	걸린 시간
+生成時間	Took	用时	걸린 시간
 {} 秒	{} s	{} 秒	{}초
 一覧へ戻る (Esc)	Back to the list (Esc)	返回列表 (Esc)	목록으로 돌아가기 (Esc)
 計算中…	Working…	处理中…	계산 중…
@@ -117,7 +117,7 @@ BPM・キー	BPM / key	BPM / 调	BPM·키
 作り替えの強さ	Repaint strength	重绘强度	다시 만드는 강도
 足す長さ	Added length	增加长度	추가할 길이
 つなぎ目の重なり	Overlap	重叠	이음새 겹침
-LoRA の効き	LoRA scale	LoRA 强度	LoRA 강도
+LoRA の強さ	LoRA scale	LoRA 强度	LoRA 강도
 ステップ数	Steps	步数	스텝 수
 ガイダンス	Guidance	引导	가이던스
 シフト	Shift	Shift	시프트
@@ -125,13 +125,13 @@ CFG の始まり	CFG start	CFG 起点	CFG 시작
 CFG の終わり	CFG end	CFG 终点	CFG 끝
 速度の上限	Velocity limit	速度上限	속도 상한
 切	Off	关	끔
-速度のならし	Velocity EMA	速度平滑	속도 평활화
+速度の平滑化	Velocity EMA	速度平滑	속도 평활화
 DCW 低域	DCW low	DCW 低频	DCW 저역
 DCW 高域	DCW high	DCW 高频	DCW 고역
 潜在シフト	Latent shift	潜变量偏移	잠재 시프트
 潜在スケール	Latent scale	潜变量缩放	잠재 스케일
 別テイクの差	Retake variance	重录差异	다른 테이크 차이
-まとめる曲数	LM batch	LM 批量	묶을 곡 수
+LM のバッチ数	LM batch	LM 批量	묶을 곡 수
 温度	Temperature	温度	온도
 LM の CFG	LM CFG	LM CFG	LM의 CFG
 最大音量	Peak level	峰值音量	최대 음량
@@ -177,8 +177,8 @@ Heun(ていねい・2 倍かかる)	Heun (careful, 2x time)	Heun（精细，耗�
 仕上げ	Finishing	后期处理	마무리
 音量をそろえる	Normalize volume	统一音量	음량 맞추기
 音の作り方(DiT)	Sound generation (DiT)	声音生成 (DiT)	소리 만드는 방식(DiT)
-解き方	Solver	求解器	솔버
-時刻の指定	Timesteps	时间步	타임스텝 지정
+ソルバー	Solver	求解器	솔버
+タイムステップ	Timesteps	时间步	타임스텝 지정
 DCW 補正	DCW correction	DCW 校正	DCW 보정
 ウェーブレット	Wavelet	小波	웨이블릿
 別テイクの seed	Retake seed	重录 seed	다른 테이크의 seed
@@ -207,48 +207,48 @@ CPU(とても遅い)	CPU (very slow)	CPU（非常慢）	CPU(매우 느림)
 辛口	Strict	严格	엄격
 ふつう	Normal	普通	보통
 甘め	Lenient	宽松	후하게
-言語は、次に開いたときにすべて切り替わります	Some text switches after a restart	部分文字将在下次启动时切换	언어는 다음에 열 때 모두 바뀝니다
+すべての表示が切り替わるのは、次回の起動からです	Some text switches after a restart	部分文字将在下次启动时切换	언어는 다음에 열 때 모두 바뀝니다
 この中から探す	Search in this folder	在此文件夹中查找	이 안에서 찾기
 「{}」を使えるようにしました	"{}" is ready to use	“{}”已可使用	"{}"을(를) 쓸 수 있게 했습니다
-変える	Change	更改	변경
+変更	Change	更改	변경
 GPU が見つかりません。CPU ではとても時間がかかります	No GPU found. Generating on the CPU is very slow	未找到 GPU，使用 CPU 会非常慢	GPU를 찾을 수 없습니다. CPU로는 시간이 매우 오래 걸립니다
 必須	Required	必需	필수
 任意	Optional	可选	선택
-あり	Ready	已有	있음
-取得	Get	下载	받기
+ダウンロード済み	Ready	已有	있음
+ダウンロード	Get	下载	받기
 GPU の大きさ	GPU size	GPU 大小	GPU 크기
 モデルの場所	Model folder	模型位置	모델 위치
 持っているモデルを探す	Find models I have	查找已有模型	가지고 있는 모델 찾기
 読み直す	Rescan	重新扫描	다시 읽기
 この中には見つかりませんでした	None found here	此处未找到	이 안에서는 찾지 못했습니다
-必要なモデルをまとめて取得	Download all required models	下载所有必需模型	필요한 모델 한꺼번에 받기
-取得中	Downloading	下载中	받는 중
+必要なモデルをまとめてダウンロード	Download all required models	下载所有必需模型	필요한 모델 한꺼번에 받기
+ダウンロード中	Downloading	下载中	받는 중
 止める	Stop	停止	중지
 ほかの大きさも見る	Show other sizes	显示其他大小	다른 크기도 보기
 品質ごとに使うモデル	Model for each quality	各品质使用的模型	품질별로 쓸 모델
 速い・標準	Fast / standard	快速・标准	빠름·표준
 高品質	High	高品质	고품질
 設計図(LM)	Planning (LM)	规划 (LM)	설계도(LM)
-音声の復元(VAE)	Decoder (VAE)	音频解码 (VAE)	음성 복원(VAE)
+VAE	Decoder (VAE)	音频解码 (VAE)	음성 복원(VAE)
 生成エンジン	Engine	生成引擎	생성 엔진
 エンジンの場所	Engine folder	引擎位置	엔진 위치
-計算する装置	Device	计算设备	계산할 장치
-復元の区切り	Decode chunk	解码分块	복원 단위
+使用するデバイス	Device	计算设备	계산할 장치
+VAE の分割サイズ	Decode chunk	解码分块	복원 단위
 小さいほどメモリを使いません	Smaller uses less memory	越小占用显存越少	작을수록 메모리를 덜 씁니다
 動いています	Running	运行中	작동 중입니다
 止まっています	Stopped	已停止	멈춰 있습니다
-記録を見る	Show log	查看日志	기록 보기
-作るとき	When creating	生成时	만들 때
+ログを見る	Show log	查看日志	기록 보기
+生成	When creating	生成时	만들 때
 歌詞の位置と曲の構成を調べる	Find lyric timing and structure	分析歌词位置和结构	가사 위치와 곡 구성 조사
-出来に点数を付ける	Score the result	为结果评分	결과에 점수 매기기
-点数の付け方	Scoring	评分方式	점수 기준
+できた曲を採点する	Score the result	为结果评分	결과에 점수 매기기
+採点の厳しさ	Scoring	评分方式	점수 기준
 曲の保存場所	Song folder	歌曲保存位置	곡 저장 위치
-置き場所	Folder	位置	보관 위치
+保存場所	Folder	位置	보관 위치
 フォルダを追加	Add folder	添加文件夹	폴더 추가
 ファイルを追加	Add file	添加文件	파일 추가
 画面	Appearance	界面	화면
 言語	Language	语言	언어
-暗い画面にする	Dark mode	深色模式	어두운 화면으로
+ダークモード	Dark mode	深色模式	어두운 화면으로
 準備完了	ready	就绪	준비 완료
 待機中	idle	待机	대기 중
 GPU なし	No GPU	无 GPU	GPU 없음
@@ -268,7 +268,7 @@ GPU なし	No GPU	无 GPU	GPU 없음
 ウォームアップ	Warmup	预热	워밍업
 重みの減衰	Weight decay	权重衰减	가중치 감쇠
 勾配の上限	Max grad norm	梯度上限	기울기 상한
-途中保存の間隔	Save every	保存间隔	중간 저장 간격
+保存の間隔	Save every	保存间隔	중간 저장 간격
 CFG を外す割合	CFG dropout	CFG 丢弃率	CFG 제외 비율
 1 曲の上限	Max length	单曲上限	곡당 최대 길이
 LoKr の分け方	LoKr factor	LoKr 因子	LoKr 나누기
@@ -280,10 +280,10 @@ LoKr の分け方	LoKr factor	LoKr 因子	LoKr 나누기
 {} 曲を加えました	Added {} song(s)	已添加 {} 首	{}곡을 추가했습니다
 曲の説明を付ける	Labeling songs	为歌曲添加描述	곡 설명 붙이기
 曲を作り終わってから始めてください	Start after the current songs are finished	请在歌曲生成完成后开始	곡을 다 만든 뒤에 시작하세요
-1. 教材にする曲	1. Training songs	1. 训练素材	1. 교재로 쓸 곡
+1. 学習に使う曲	1. Training songs	1. 训练素材	1. 학습 데이터로 쓸 곡
 フォルダから加える	Add a folder	从文件夹添加	폴더에서 추가
 お気に入りの曲を加える	Add favorites	添加收藏的歌曲	즐겨찾기 곡 추가
-空にする	Clear	清空	비우기
+すべて外す	Clear	清空	비우기
 まだ説明がありません	No caption yet	还没有描述	아직 설명이 없습니다
 説明を自動で付ける	Label automatically	自动添加描述	설명 자동으로 붙이기
 すべて付け直す	Relabel all	全部重新标注	모두 다시 붙이기
@@ -291,24 +291,24 @@ LoKr の分け方	LoKr factor	LoKr 因子	LoKr 나누기
 ジャンル	Genre	流派	장르
 BPM / キー / 拍子	BPM / key / meter	BPM / 调 / 拍号	BPM / 키 / 박자
 歌なしの曲	Instrumental	纯音乐	노래 없는 곡
-2. 学習のしかた	2. Training settings	2. 训练设置	2. 학습 방법
-合言葉	Trigger word	触发词	암호말
+2. 学習の設定	2. Training settings	2. 训练设置	2. 학습 방법
+トリガーワード	Trigger word	触发词	트리거 워드
 元にするモデル	Base model	基础模型	바탕 모델
 種類	Type	类型	종류
-くわしい設定	Advanced	详细设置	자세한 설정
-最適化	Optimizer	优化器	최적화
+詳細設定	Advanced	详细设置	자세한 설정
+オプティマイザー	Optimizer	优化器	최적화
 学習率の変え方	Scheduler	学习率调度	학습률 변화 방식
-合言葉の入れ方	Trigger position	触发词位置	암호말 넣는 방식
+トリガーワードの入れ方	Trigger position	触发词位置	트리거 워드 넣는 방식
 途中から続ける	Resume from	从断点继续	이어서 학습
-使わない部品をメインメモリへ移す	Offload unused parts to RAM	将未使用部分移到内存	쓰지 않는 부품을 메인 메모리로 옮기기
-前回変換した教材を使い回す	Reuse the last preprocessed data	复用上次预处理的数据	지난번에 변환한 교재 다시 쓰기
+使わない部分をメインメモリへ移す	Offload unused parts to RAM	将未使用部分移到内存	쓰지 않는 부품을 메인 메모리로 옮기기
+前回変換したデータを使い回す	Reuse the last preprocessed data	复用上次预处理的数据	지난번에 변환한 학습 데이터 다시 쓰기
 両方の行列を分ける	Decompose both	分解两个矩阵	양쪽 행렬 나누기
 Tucker 分解	Tucker	Tucker 分解	Tucker 분해
 Scalar を使う	Use scalar	使用 Scalar	Scalar 사용
 3. 学習する	3. Train	3. 训练	3. 학습하기
-学習用の一式	Training toolkit	训练工具包	학습용 도구 모음
-一式を取得する	Download the toolkit	下载工具包	도구 모음 받기
-先に取得しておく	Download now	提前下载	미리 받아 두기
+学習用ツール	Training toolkit	训练工具包	학습용 도구 모음
+ツールをダウンロード	Download the toolkit	下载工具包	도구 모음 받기
+先にダウンロード	Download now	提前下载	미리 받아 두기
 学習を始める	Start training	开始训练	학습 시작
 できました。左の欄の「LoRA」で「{}」を選べます。	Done. Choose "{}" under LoRA on the left panel.	完成。可在左栏的“LoRA”中选择“{}”。	완료했습니다. 왼쪽 칸의 "LoRA"에서 "{}"을(를) 선택할 수 있습니다.
 新しい方の曲へ	Previous song	上一首	더 최근 곡으로
@@ -444,7 +444,7 @@ Scalar を使う	Use scalar	使用 Scalar	Scalar 사용
 エンジンを起動中	Starting the engine	正在启动引擎	엔진 시작 중
 GPU のメモリが足りません。曲を短くする、同時に作る数を減らす、他の GPU 利用アプリを閉じる、小さいモデルにする、のどれかを試してください。	Not enough GPU memory. Try a shorter song, fewer songs at once, closing other GPU apps, or a smaller model.	显存不足。请尝试缩短歌曲、减少同时生成数量、关闭其他占用 GPU 的程序或使用更小的模型。	GPU 메모리가 부족합니다. 곡을 짧게 하거나, 동시에 만드는 수를 줄이거나, GPU를 쓰는 다른 앱을 닫거나, 작은 모델로 바꿔 보세요.
 曲の設計図を考え中	Planning the song	正在规划歌曲	곡 설계도 구상 중
-出来栄えを採点中	Scoring	正在评分	결과 채점 중
+採点中	Scoring	正在评分	결과 채점 중
 モデルを読み込み、音を準備中	Loading the model and preparing audio	正在加载模型并准备音频	모델을 불러오고 소리 준비 중
 モデルを読み込み中	Loading the model	正在加载模型	모델 불러오는 중
 音を聴き取り中	Listening	正在聆听	소리 듣는 중
@@ -462,10 +462,10 @@ GPU のメモリが足りません。曲を短くする、同時に作る数を�
 準備中	Preparing	准备中	준비 중
 完了	Done	完成	완료
 止まりました	Stopped	已停止	멈췄습니다
-公式の一式を取得	Downloading the toolkit	正在下载官方工具包	공식 도구 모음 받기
+公式ツールをダウンロード	Downloading the toolkit	正在下载官方工具包	공식 도구 모음 받기
 Python 環境の用意	Setting up Python	正在准备 Python 环境	Python 환경 준비
-学習用の基本モデルを取得	Downloading base weights	正在下载基础权重	학습용 기본 모델 받기
-学習用モデルを取得	Downloading training weights	正在下载训练权重	학습용 모델 받기
+学習用の基本モデルをダウンロード	Downloading base weights	正在下载基础权重	학습용 기본 모델 받기
+学習用モデルをダウンロード	Downloading training weights	正在下载训练权重	학습용 모델 받기
 学習の準備ができていません	The training toolkit is not ready	训练环境尚未就绪	학습 준비가 되어 있지 않습니다
 学習に使う曲がありません	No songs to train on	没有可用于训练的歌曲	학습에 쓸 곡이 없습니다
 曲を学習用に変換	Preprocessing songs	正在预处理歌曲	곡을 학습용으로 변환
@@ -475,7 +475,7 @@ FLAC(劣化なし)	FLAC (lossless)	FLAC（无损）	FLAC(무손실)
 BPM・キー・拍子は付けない	Skip BPM, key and meter	不标注 BPM、调、拍号	BPM·키·박자는 붙이지 않기
 すべて歌なしの曲	All instrumental	全部为纯音乐	모두 노래 없는 곡
 学習に使う文	Training text	训练用文本	학습에 쓸 글
-割合に従う	By ratio	按比例	비율에 따름
+割合で選ぶ	By ratio	按比例	비율에 따름
 この行は歌われていないようです。長さを延ばすか、行を減らしてみてください	This line does not seem to be sung. Try a longer song or fewer lines	这一行似乎没有被演唱，请延长歌曲或减少行数	이 줄은 불리지 않은 것 같습니다. 길이를 늘리거나 줄 수를 줄여 보세요
 秒数	Seconds	秒数	초
 秒数を決める	Set seconds	指定秒数	초 단위로 정하기
@@ -491,7 +491,7 @@ GPU に合わせて自動({})	Automatic for the GPU ({})	根据 GPU 自动（{}�
 Gemma 4 の GGUF ファイルを選んでください	Choose a Gemma 4 GGUF file	请选择 Gemma 4 的 GGUF 文件	Gemma 4의 GGUF 파일을 선택하세요
 元の音を残す量	Keep source sound	保留原声的量	원음 유지량
 変え始める位置	Start point	开始改变的位置	바꾸기 시작점
-ならす回数	Averaging	平均次数	평균 횟수
+平均する回数	Averaging	平均次数	평균 횟수
 設計図の強さ	Plan strength	遵循设计图的强度	설계도 반영 강도
 音声コードを読み取る	Reading audio codes	读取音频代码	오디오 코드 읽기
 先に曲を開いてください	Open a song first	请先打开歌曲	먼저 곡을 여세요
@@ -499,28 +499,28 @@ Gemma 4 の GGUF ファイルを選んでください	Choose a Gemma 4 GGUF file
 先に音声コードを入れてください	Enter audio codes first	请先填入音频代码	먼저 오디오 코드를 넣으세요
 元の曲の説明	Source prompt	原曲的说明	원곡 설명
 元の曲の歌詞	Source lyrics	原曲的歌词	원곡 가사
-元の曲から写す	Copy from the source	从原曲复制	원곡에서 가져오기
+元の曲からコピー	Copy from the source	从原曲复制	원곡에서 가져오기
 開いている曲から作る	From the open song	从打开的歌曲生成	열려 있는 곡으로 만들기
 ファイルから作る	From a file	从文件生成	파일로 만들기
 説明と歌詞を読み取る	Read prompt and lyrics	读取说明和歌词	설명과 가사 읽기
 この曲に足す	Add to this song	添加到这首歌	이 곡에 추가
 {} 〜 {}({} 秒)	{} – {} ({} s)	{} 〜 {}({} 秒)	{} ~ {}({}초)
 ポートは 1024〜65535 の数で書いてください	The port must be a number from 1024 to 65535	端口请填写 1024〜65535 之间的数字	포트는 1024~65535 사이의 숫자로 적어 주세요
-写しました。貼り付けて使ってください	Copied. Paste it where you need it	已复制,请粘贴使用	복사했습니다. 붙여넣어 사용하세요
+コピーしました	Copied. Paste it where you need it	已复制,请粘贴使用	복사했습니다. 붙여넣어 사용하세요
 外部連携(API・MCP)	Connections (API / MCP)	外部连接(API・MCP)	외부 연동(API·MCP)
-依頼を受け付ける	Accept requests	接受请求	요청 받기
+外部からの操作を受け付ける	Accept requests	接受请求	요청 받기
 ポート	Port	端口	포트
 API の場所	API address	API 地址	API 주소
-開けていません。ほかの番号を試してください	Not open. Try another number	未能打开,请尝试其他端口号	열지 못했습니다. 다른 번호를 시도해 보세요
+このポートは使えません。ほかの番号を試してください	Not open. Try another number	未能打开,请尝试其他端口号	열지 못했습니다. 다른 번호를 시도해 보세요
 MCP の場所	MCP address	MCP 地址	MCP 주소
-Claude Code に登録する命令を写す	Copy the command for Claude Code	复制 Claude Code 注册命令	Claude Code 등록 명령 복사
-MCP の設定(JSON)を写す	Copy the MCP settings (JSON)	复制 MCP 设置(JSON)	MCP 설정(JSON) 복사
+Claude Code への登録コマンドをコピー	Copy the command for Claude Code	复制 Claude Code 注册命令	Claude Code 등록 명령 복사
+MCP の設定(JSON)をコピー	Copy the MCP settings (JSON)	复制 MCP 设置(JSON)	MCP 설정(JSON) 복사
 学習が終わってから作ってください(GPU のメモリが足りなくなります)	Wait until training finishes (the GPU would run out of memory)	请在训练结束后再制作(否则 GPU 内存会不足)	학습이 끝난 뒤에 만들어 주세요(GPU 메모리가 부족해집니다)
 音声コードを {} 個作りました	Made {} audio codes	已生成 {} 个音频代码	오디오 코드를 {}개 만들었습니다
-教材を LoKr 用に変換する	Preprocess for LoKr	按 LoKr 方式转换教材	교재를 LoKr용으로 변환
+学習データを LoKr 用に変換する	Preprocess for LoKr	按 LoKr 方式转换教材	학습 데이터를 LoKr용으로 변환
 左の欄の「LoRA」で「{}」を選べるようにしました	You can now choose "{}" under LoRA on the left panel	现在可以在左栏的“LoRA”中选择“{}”了	왼쪽 칸의 "LoRA"에서 "{}"을(를) 선택할 수 있게 했습니다
-途中保存	Snapshots	中途保存	중간 저장
-{} 回目(誤差 {})	Epoch {} (loss {})	第 {} 次(误差 {})	{}회째(오차 {})
+チェックポイント	Snapshots	中途保存	중간 저장
+{} 回目(loss {})	Epoch {} (loss {})	第 {} 次(误差 {})	{}회째(오차 {})
 LoRA として取り出す	Take out as a LoRA	取出为 LoRA	LoRA로 꺼내기
 ここから続ける ✓	Resume from here ✓	从这里继续 ✓	여기서부터 이어서 ✓
 ここから続ける	Resume from here	从这里继续	여기서부터 이어서
@@ -540,7 +540,7 @@ ADG を使う	Use ADG	使用 ADG	ADG 사용
 書き出しを 44.1 kHz にする	Export at 44.1 kHz	以 44.1 kHz 导出	44.1 kHz로 내보내기
 メモリを節約する	Save memory	节省显存	메모리 절약
 少し遅くなります	Slightly slower	会稍慢	조금 느려집니다
-誤差の変化	Loss	损失曲线	오차 변화
+損失(loss)の推移	Loss	损失曲线	오차 변화
 {}(メモリ {} GB)	{} ({} GB)	{}（{} GB 显存）	{}(메모리 {} GB)
 まだありません	None yet	暂无	아직 없습니다
 合計 {}	{} in total	共 {}	모두 {}
@@ -556,7 +556,7 @@ ADG を使う	Use ADG	使用 ADG	ADG 사용
 範囲: 未選択	Range: not selected	范围：未选择	범위: 선택 안 됨
 曲全体	Whole song	整首歌	곡 전체
 選んだ範囲	Selection	选区	선택한 범위
-一式がまだありません(数 GB)	Toolkit not installed (several GB)	尚无工具包（数 GB）	도구 모음이 아직 없습니다(수 GB)
+学習用ツールがまだありません(数 GB)	Toolkit not installed (several GB)	尚无工具包（数 GB）	도구 모음이 아직 없습니다(수 GB)
 このモデルの学習用データがまだありません(5〜20 GB)	Training weights for this model are missing (5 to 20 GB)	此模型的训练权重尚未下载（5～20 GB）	이 모델의 학습용 데이터가 아직 없습니다(5~20 GB)
 {} 曲(説明なし {} 曲)	{} songs ({} without a caption)	{} 首（{} 首无描述）	{}곡(설명 없음 {}곡)
 学習の seed	Training seed	训练 seed	학습 seed
@@ -583,14 +583,14 @@ base と sft だけで効きます	Only for base and sft	仅对 base 和 sft 有
 作るときの説明に入れると、効きが強くなります	Put it in the prompt to strengthen the effect	写入描述可增强效果	만들 때 설명에 넣으면 효과가 강해집니다
 LoRA は、同じ大きさのモデルでだけ使えます	A LoRA only works with models of the same size	LoRA 仅可用于相同大小的模型	LoRA는 같은 크기의 모델에서만 쓸 수 있습니다
 迷ったら LoRA	LoRA if unsure	不确定时选 LoRA	고민되면 LoRA
-目安は 10 曲で 200〜500、50 曲で 100〜200。多すぎると教材そっくりになります	About 200 to 500 for 10 songs, 100 to 200 for 50. Too many copies the material	10 首约 200～500，50 首约 100～200。过多会与素材雷同	10곡이면 200~500, 50곡이면 100~200. 너무 많으면 교재와 똑같아집니다
+目安は 10 曲で 200〜500、50 曲で 100〜200。多すぎると、学習した曲そっくりになります	About 200 to 500 for 10 songs, 100 to 200 for 50. Too many copies the material	10 首约 200～500，50 首约 100～200。过多会与素材雷同	10곡이면 200~500, 50곡이면 100~200. 너무 많으면 학습 데이터와 똑같아집니다
 覚えられる量。ふつうは 32〜64	How much it can learn. Usually 32 to 64	可学习的量，通常为 32～64	익힐 수 있는 양. 보통 32~64
 効きの強さ。ふつうは Rank の 2 倍	Strength. Usually twice the Rank	效果强度，通常为 Rank 的 2 倍	효과의 세기. 보통 Rank의 2배
 丸暗記を防ぎます	Prevents memorizing	防止死记硬背	통째로 외우는 것을 막습니다
 1 回に覚える量。大きいと音が崩れやすくなります	How much it learns per step. Too high breaks the sound	每次学习的量，过大时声音容易失真	한 번에 익히는 양. 크면 소리가 무너지기 쉽습니다
 一度に学ぶ曲数。16 GB なら 1	Songs per step. 1 for 16 GB	一次学习的歌曲数，16 GB 时为 1	한 번에 배우는 곡 수. 16 GB면 1
 まとめて反映する回数	Steps combined into one update	合并更新的次数	모아서 반영하는 횟수
-学習率を少しずつ上げる歩数	Steps to ramp up the learning rate	逐渐提高学习率的步数	학습률을 조금씩 올리는 걸음 수
+学習率を少しずつ上げるステップ数	Steps to ramp up the learning rate	逐渐提高学习率的步数	학습률을 조금씩 올리는 걸음 수
 値が大きくなりすぎるのを抑えます	Keeps values from growing too large	防止数值过大	값이 너무 커지는 것을 막습니다
 学習の乱れを防ぎます	Prevents unstable training	防止训练不稳定	학습이 흐트러지는 것을 막습니다
 説明を隠して学ばせる割合	Share trained with the caption hidden	隐藏描述进行训练的比例	설명을 숨기고 익히는 비율
@@ -599,12 +599,12 @@ LoRA は、同じ大きさのモデルでだけ使えます	A LoRA only works wi
 小さいほど多く覚え、ファイルも大きくなります	Smaller learns more and makes a larger file	越小学得越多，文件也越大	작을수록 많이 익히고 파일도 커집니다
 説明の代わりにジャンルで学ばせる割合	Share trained by genre instead of caption	用流派代替描述训练的比例	설명 대신 장르로 익히는 비율
 prodigy は学習率を自分で決めます	prodigy sets its own learning rate	prodigy 会自行决定学习率	prodigy는 학습률을 스스로 정합니다
-切ると LoRA と同じ変換になります	Off uses the same conversion as LoRA	关闭则与 LoRA 的转换相同	끄면 LoRA와 같은 변환이 됩니다
+オフにすると、LoRA と同じ変換になります	Off uses the same conversion as LoRA	关闭则与 LoRA 的转换相同	끄면 LoRA와 같은 변환이 됩니다
 覚えすぎたときは、手前のものを使います	If it learned too much, use an earlier one	学过头时，使用较早的保存	너무 많이 익혔으면 앞의 것을 씁니다
-ACE-Step 公式の Python 一式	The official ACE-Step Python toolkit	ACE-Step 官方 Python 工具包	ACE-Step 공식 Python 도구 모음
-低いほどよく覚えています	Lower is better	越低越好	낮을수록 잘 익힌 것입니다
+ACE-Step 公式の Python ツール	The official ACE-Step Python toolkit	ACE-Step 官方 Python 工具包	ACE-Step 공식 Python 도구 모음
+低いほど、よく学習できています	Lower is better	越低越好	낮을수록 잘 익힌 것입니다
 速くなりますが、メモリを多く使います	Faster, but uses more memory	更快，但占用更多显存	빨라지지만 메모리를 많이 씁니다
-切ると 48 kHz	48 kHz when off	关闭则为 48 kHz	끄면 48 kHz
+オフなら 48 kHz	48 kHz when off	关闭则为 48 kHz	끄면 48 kHz
 このパソコンの中からだけ使えます	Only from this PC	仅限本机使用	이 PC 안에서만 쓸 수 있습니다
 Claude Desktop など向け	For Claude Desktop and similar	适用于 Claude Desktop 等	Claude Desktop 등을 위한 것
 歌詞もおまかせ	Write the lyrics too	歌词也自动生成	가사도 맡기기
@@ -618,13 +618,13 @@ BPM などを LM に任せる	Let the LM choose BPM etc.	由 LM 决定 BPM 等	B
 元の曲の長さが変わっていたので、結果を別の曲として保存しました	The original song's length had changed, so the result was saved as a separate song	原曲长度已改变，因此结果已另存为新歌曲	원곡의 길이가 바뀌어 결과를 별도의 곡으로 저장했습니다
 元の音	Original	原来的声音	원래 소리
 バリアント {}	Variant {}	变体 {}	변형 {}
-消す	Delete	删除	삭제
-作り方を「曲づくり」の欄に写す	Copy how it was made to the Create tab	将制作方式复制到“作曲”页	만든 방식을 ‘곡 만들기’ 탭으로 복사
+削除	Delete	删除	삭제
+設定を「曲づくり」の欄にコピー	Copy how it was made to the Create tab	将制作方式复制到“作曲”页	만든 방식을 ‘곡 만들기’ 탭으로 복사
 曲が開かれていません	No song is open	没有打开歌曲	열린 곡이 없습니다
 一覧から選ぶ	Choose from the list	从列表中选择	목록에서 선택
 編集	Edit	编辑	편집
-この曲のバリアントにする	Keep as a variant of this song	作为此歌曲的变体	이 곡의 변형으로 만들기
-切ると、別の曲になります	When off, it becomes a separate song	关闭时将成为单独的歌曲	끄면 별도의 곡이 됩니다
+この曲のバリアントとして保存する	Keep as a variant of this song	作为此歌曲的变体	이 곡의 변형으로 만들기
+オフにすると、別の曲になります	When off, it becomes a separate song	关闭时将成为单独的歌曲	끄면 별도의 곡이 됩니다
 前の入力に戻す	Restore previous input	恢复之前的输入	이전 입력으로 되돌리기
 ここから再生	Play from here	从这里播放	여기부터 재생
 波形で選ぶ	Select in the waveform	在波形中选择	파형에서 선택
@@ -637,6 +637,18 @@ BPM などを LM に任せる	Let the LM choose BPM etc.	由 LM 决定 BPM 等	B
 全部選ぶ (Ctrl+A)	Select all (Ctrl+A)	全选 (Ctrl+A)	전체 선택 (Ctrl+A)
 ここに貼り付ける	Paste here	粘贴到这里	여기에 붙여넣기
 ここで 2 曲に分ける	Split into two songs here	在此处分成两首	여기서 두 곡으로 나누기
-頭に戻す (Home)	Back to start (Home)	回到开头 (Home)	처음으로 (Home)
+先頭に戻る (Home)	Back to start (Home)	回到开头 (Home)	처음으로 (Home)
 選んだ範囲を再生 (Shift+Space)	Play the selection (Shift+Space)	播放选区 (Shift+Space)	선택 범위 재생 (Shift+Space)
 貼り付けて置き換える	Paste over the selection	粘贴并替换选区	붙여넣어 선택 범위 바꾸기
+バージョン {} に更新しました	Updated to {}	已更新到 {}	{}(으)로 업데이트했습니다
+自分でビルドしたアプリは、ここからは更新できません	Builds you compiled yourself cannot be updated from here	自行构建的版本无法在此更新	직접 빌드한 버전은 여기서 업데이트할 수 없습니다
+最新バージョンです	You have the latest version	已是最新版本	최신 버전입니다
+新しいバージョン {} があります	Version {} is available	有新版本 {}	새 버전 {}이(가) 있습니다
+変更点	What's new	更新内容	변경 사항
+更新して再起動	Update and restart	更新并重启	업데이트 후 다시 시작
+バージョン {} をダウンロード中	Downloading version {}	正在下载新版本 {}	새 버전 {} 다운로드 중
+生成と再生が終わりしだい、更新して再起動します	Will update and restart once work and playback finish	作业和播放结束后将更新并重启	작업과 재생이 끝나면 업데이트하고 다시 시작합니다
+バージョン情報	About	版本信息	버전 정보
+更新を確認	Check for updates	检查更新	업데이트 확인
+起動時に更新を確認する	Check at startup	启动时检查	시작할 때 확인
+あとで	Later	稍后	나중에

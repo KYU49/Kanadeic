@@ -5,10 +5,11 @@ use crate::lang::{tr, trf};
 use crate::list::{ListEvent, SongList};
 use crate::maker::Maker;
 use crate::settings_view::SettingsView;
-use crate::studio::{Event, Side, Studio};
+use crate::studio::{Event, Side, Studio, Update};
 use crate::train_view::TrainView;
 use crate::transport::Transport;
-use crate::{theme, ui};
+use crate::ui::{self, Kind};
+use crate::theme;
 use gpui::{prelude::*, *};
 use kanadeic_core::form::Task;
 use kanadeic_core::settings::Settings;
@@ -55,6 +56,13 @@ impl Shell {
                     this.editor.update(cx, |ed, cx| ed.open(id, cx));
                     this.go(Page::Edit, cx);
                 }
+                Event::Restart(exe) => {
+                    this.leave(cx);
+                    if let Err(e) = std::process::Command::new(exe).spawn() {
+                        eprintln!("{e}");
+                    }
+                    cx.quit();
+                }
                 _ => {}
             }),
             cx.subscribe_in(&list, window, |this: &mut Self, _, e: &ListEvent, window, cx| match e {
@@ -82,17 +90,19 @@ impl Shell {
         focus.focus(window, cx);
         let me = cx.entity().downgrade();
         window.on_window_should_close(cx, move |_, cx| {
-            me.update(cx, |s, cx| {
-                s.list.update(cx, |l, cx| l.finish_rename(cx));
-                s.editor.update(cx, |e, cx| e.keep(cx));
-                s.studio.update(cx, |s, _| s.settle());
-                s.editor.update(cx, |e, cx| e.close(cx));
-                s.studio.update(cx, |s, _| s.shutdown());
-            })
-            .ok();
+            me.update(cx, |s, cx| s.leave(cx)).ok();
             true
         });
         Self { studio, maker, fixer, list, editor, transport, settings, train, page, focus, _subs }
+    }
+
+    /// 閉じる前に、続きを保存して片付ける。
+    fn leave(&mut self, cx: &mut Context<Self>) {
+        self.list.update(cx, |l, cx| l.finish_rename(cx));
+        self.editor.update(cx, |e, cx| e.keep(cx));
+        self.studio.update(cx, |s, _| s.settle());
+        self.editor.update(cx, |e, cx| e.close(cx));
+        self.studio.update(cx, |s, _| s.shutdown());
     }
 
     fn go(&mut self, p: Page, cx: &mut Context<Self>) {
@@ -215,6 +225,34 @@ impl Shell {
     }
 }
 
+/// 新しいバージョンの知らせ。
+fn render_update(studio: &Entity<Studio>, cx: &App) -> Option<Div> {
+    let act = |id: &'static str, label: &str, kind: Kind, f: fn(&mut Studio)| {
+        let s = studio.clone();
+        ui::button(id, label, kind).on_click(move |_, _, cx| {
+            s.update(cx, |s, cx| {
+                f(s);
+                cx.notify();
+            })
+        })
+    };
+    let bar = div().flex().flex_none().items_center().gap(px(10.)).h(px(40.)).px(px(16.)).bg(theme::picked()).text_size(px(13.));
+    Some(match studio.read(cx).update.clone() {
+        Update::None => return None,
+        Update::Found(r) => bar
+            .child(div().flex_1().child(trf("新しいバージョン {} があります", &[&r.version])))
+            .child(ui::button("up-page", "変更点", Kind::Quiet).on_click(move |_, _, cx| cx.open_url(&r.page)))
+            .child(act("up-later", "あとで", Kind::Outline, Studio::drop_update))
+            .child(act("up-go", "更新して再起動", Kind::Primary, Studio::fetch_update)),
+        Update::Fetching(r, got) => bar
+            .child(trf("バージョン {} をダウンロード中", &[&r.version]))
+            .child(div().flex_1().child(ui::bar(got as f32 / r.size.max(1) as f32)))
+            .child(ui::hint(format!("{} / {}", ui::bytes(got), ui::bytes(r.size))))
+            .child(act("up-stop", "止める", Kind::Outline, Studio::drop_update)),
+        Update::Ready(_) => bar.child(div().flex_1().child(tr("生成と再生が終わりしだい、更新して再起動します"))).child(act("up-cancel", "あとで", Kind::Outline, Studio::drop_update)),
+    })
+}
+
 /// 左の欄の幅。
 const SIDE: f32 = 392.;
 
@@ -265,6 +303,7 @@ impl Render for Shell {
             .key_context("Kanadeic")
             .on_key_down(cx.listener(Self::key))
             .child(self.render_top(cx))
+            .children(render_update(&self.studio, cx))
             .child(div().flex_1().min_h_0().child(body))
             .children(toast.map(|(text, bad)| {
                 div().absolute().bottom(px(78.)).left(px(side)).right_0().flex().justify_center().child(

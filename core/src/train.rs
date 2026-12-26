@@ -395,7 +395,7 @@ impl Trainer {
                 }
                 let mut c = crate::quiet_command("git");
                 c.args(["clone", "--depth", "1", "https://github.com/ace-step/ACE-Step-1.5.git"]).arg(&root);
-                t.exec(c, "公式の一式を取得")?;
+                t.exec(c, "公式ツールをダウンロード")?;
             }
             let mut c = crate::quiet_command("uv");
             c.arg("sync").current_dir(&root);
@@ -421,10 +421,10 @@ impl Trainer {
             c
         };
         if !has_checkpoint(root, "turbo") {
-            self.exec(py(&[]), "学習用の基本モデルを取得")?;
+            self.exec(py(&[]), "学習用の基本モデルをダウンロード")?;
         }
         if variant != "turbo" {
-            self.exec(py(&["--model", &variant_dir(variant), "--skip-main"]), "学習用モデルを取得")?;
+            self.exec(py(&["--model", &variant_dir(variant), "--skip-main"]), "学習用モデルをダウンロード")?;
         }
         Ok(())
     }

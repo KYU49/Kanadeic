@@ -118,21 +118,25 @@ pub fn find_model_dirs(root: &Path) -> Vec<PathBuf> {
 
 /// 1 ファイルを取得する。途中からの再開と sha256 の照合つき。
 /// progress には (取得済み, 全体) を渡す。
-pub fn download(entry: &Entry, dir: &Path, cancel: &AtomicBool, mut progress: impl FnMut(u64, u64)) -> Result<PathBuf> {
+pub fn download(entry: &Entry, dir: &Path, cancel: &AtomicBool, progress: impl FnMut(u64, u64)) -> Result<PathBuf> {
+    save_url(&url(&entry.name), &entry.name, entry.size, &entry.sha256, dir, cancel, progress)
+}
+
+pub fn save_url(url: &str, name: &str, size: u64, sha256: &str, dir: &Path, cancel: &AtomicBool, mut progress: impl FnMut(u64, u64)) -> Result<PathBuf> {
     std::fs::create_dir_all(dir).with_context(|| format!("フォルダを作れません: {}", dir.display()))?;
-    let dst = dir.join(&entry.name);
-    if dst.metadata().is_ok_and(|m| m.len() == entry.size) {
-        progress(entry.size, entry.size);
+    let dst = dir.join(name);
+    if dst.metadata().is_ok_and(|m| m.len() == size) {
+        progress(size, size);
         return Ok(dst);
     }
-    let part = dir.join(format!("{}.part", entry.name));
+    let part = dir.join(format!("{name}.part"));
     let mut fails = 0;
     loop {
         let have = part.metadata().map(|m| m.len()).unwrap_or(0);
-        if have >= entry.size {
+        if have >= size {
             break;
         }
-        match fetch(entry, &part, have, cancel, &mut progress) {
+        match fetch(url, size, &part, have, cancel, &mut progress) {
             Ok(()) => {}
             Err(e) if cancel.load(Ordering::Relaxed) => return Err(e),
             Err(e) => {
@@ -146,16 +150,16 @@ pub fn download(entry: &Entry, dir: &Path, cancel: &AtomicBool, mut progress: im
             }
         }
     }
-    if hash_file(&part, cancel)? != entry.sha256 {
+    if hash_file(&part, cancel)? != sha256 {
         std::fs::remove_file(&part).ok();
-        bail!("{} の中身が配布元と一致しません。もう一度ダウンロードしてください", entry.name);
+        bail!("{} の中身が配布元と一致しません。もう一度ダウンロードしてください", name);
     }
     std::fs::rename(&part, &dst)?;
     Ok(dst)
 }
 
-fn fetch(e: &Entry, part: &Path, have: u64, cancel: &AtomicBool, progress: &mut impl FnMut(u64, u64)) -> Result<()> {
-    let mut req = ureq::get(url(&e.name));
+fn fetch(url: &str, size: u64, part: &Path, have: u64, cancel: &AtomicBool, progress: &mut impl FnMut(u64, u64)) -> Result<()> {
+    let mut req = ureq::get(url);
     if have > 0 {
         req = req.header("Range", format!("bytes={have}-"));
     }
@@ -175,7 +179,7 @@ fn fetch(e: &Entry, part: &Path, have: u64, cancel: &AtomicBool, progress: &mut 
         }
         f.write_all(&buf[..n]).context("ディスクに書けません")?;
         got += n as u64;
-        progress(got, e.size);
+        progress(got, size);
     }
     Ok(())
 }

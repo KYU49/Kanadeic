@@ -181,21 +181,21 @@ const NUMS: &[(&str, NumSpec)] = &[
     ("overlap", spec("つなぎ目の重なり", (0., 10.), 0.5).unit("秒")),
     ("restyle", spec("変える強さ", (0.05, 1.), 0.05)),
     ("restyle_from", spec("変え始める位置", (0., 0.95), 0.05)),
-    ("restyle_avg", spec("ならす回数", (1., 8.), 1.)),
-    ("adapter", spec("LoRA の効き", (0., 2.), 0.05)),
+    ("restyle_avg", spec("平均する回数", (1., 8.), 1.)),
+    ("adapter", spec("LoRA の強さ", (0., 2.), 0.05)),
     ("steps", spec("ステップ数", (0., 200.), 1.).zero("自動")),
     ("guidance", spec("ガイダンス", (0., 15.), 0.1).zero("自動")),
     ("shift", spec("シフト", (0., 5.), 0.1).zero("自動")),
     ("cfg_start", spec("CFG の始まり", (0., 1.), 0.05)),
     ("cfg_end", spec("CFG の終わり", (0., 1.), 0.05)),
     ("norm", spec("速度の上限", (0., 5.), 0.1).zero("切")),
-    ("ema", spec("速度のならし", (0., 0.5), 0.01).zero("切")),
+    ("ema", spec("速度の平滑化", (0., 0.5), 0.01).zero("切")),
     ("dcw_low", spec("DCW 低域", (0., 0.1), 0.005)),
     ("dcw_high", spec("DCW 高域", (0., 0.1), 0.005)),
     ("lat_shift", spec("潜在シフト", (-0.2, 0.2), 0.01)),
     ("lat_scale", spec("潜在スケール", (0.5, 1.5), 0.01)),
     ("retake", spec("別テイクの差", (0., 1.), 0.05).zero("切")),
-    ("lm_chunk", spec("まとめる曲数", (1., 8.), 1.)),
+    ("lm_chunk", spec("LM のバッチ数", (1., 8.), 1.)),
     ("codes_strength", spec("設計図の強さ", (0., 1.), 0.05)),
     ("temp", spec("温度", (0., 2.), 0.05)),
     ("lm_cfg", spec("LM の CFG", (1., 3.), 0.1)),
@@ -1216,7 +1216,7 @@ impl Maker {
                     .child(self.num("restyle_avg"))
                     .child(ui::field("元の曲の説明", self.area("source_caption")))
                     .child(ui::field("元の曲の歌詞", self.area("source_lyrics")))
-                    .child(div().flex().child(ui::button("copy-source", "元の曲から写す", Kind::Outline).on_click(cx.listener(|this, _, _, cx| this.copy_source(cx)))))
+                    .child(div().flex().child(ui::button("copy-source", "元の曲からコピー", Kind::Outline).on_click(cx.listener(|this, _, _, cx| this.copy_source(cx)))))
             }),
             _ => d,
         }
@@ -1267,8 +1267,8 @@ impl Maker {
                     .child(self.num("steps"))
                     .child(self.num("guidance"))
                     .child(self.num("shift"))
-                    .child(self.pick("解き方", "solver"))
-                    .child(self.line("時刻の指定", "timesteps"))
+                    .child(self.pick("ソルバー", "solver"))
+                    .child(self.line("タイムステップ", "timesteps"))
                     .child(self.num("cfg_start"))
                     .child(self.num("cfg_end"))
                     .child(self.toggle("adg", "ADG を使う", a.adg, cx, |f, v| f.adv.adg = v))
@@ -1350,7 +1350,7 @@ impl Maker {
                 .ok();
             }))
             .child(ui::hint(note).truncate())
-            .when(fix, |d| d.child(self.toggle("apply", "この曲のバリアントにする", self.f.apply, cx, |f, v| f.apply = v)))
+            .when(fix, |d| d.child(self.toggle("apply", "この曲のバリアントとして保存する", self.f.apply, cx, |f, v| f.apply = v)))
             .child(self.num("count"))
             .child(self.line("seed", "seeds"))
             .child(

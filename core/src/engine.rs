@@ -304,7 +304,7 @@ impl Engine {
     }
 
     pub fn score(&self, req: &Request, cancel: &AtomicBool) -> Result<Value> {
-        self.set_stage("出来栄えを採点中");
+        self.set_stage("採点中");
         let r = Request { lm_mode: "score".into(), ..req.clone() };
         let (_, b) = self.job("/lm", "application/json", &serde_json::to_vec(&r)?, cancel)?;
         Ok(serde_json::from_slice(&b)?)

@@ -1069,7 +1069,9 @@ impl Editor {
             .filter_map(|(end, at, keep)| {
                 let x = self.frac(at as f64);
                 // 曲や表示の端では、切れないよう内側に置く
-                let room = px(W) / self.wave.get().size.width.max(px(1.));
+                let w = self.wave.get().size.width;
+                // 開いた直後は、まだ幅が決まっていない
+                let room = px(W) / if w > px(0.) { w } else { px(1000.) };
                 let left = if end { x <= 1. - room } else { x < room };
                 (-1e-4..=1.0001).contains(&x).then(|| {
                     div()
@@ -1433,7 +1435,7 @@ impl Editor {
             Tool::Fade => {
                 return row
                     .when(self.sel.is_none(), |d| d.child(n("fade")))
-                    .child(div().w(px(240.)).child(ui::segments("curve", &[(0, "直線"), (1, "なめらか"), (2, "急に")], self.curve as usize, move |v, _, cx| {
+                    .child(div().w(px(240.)).child(ui::segments("curve", &[(0, "直線"), (1, "なめらか"), (2, "急")], self.curve as usize, move |v, _, cx| {
                         me.update(cx, |s, cx| {
                             s.curve = CURVES[v];
                             cx.notify();
@@ -1447,7 +1449,7 @@ impl Editor {
             Tool::Stretch => row.child(n("tempo")).child(n("pitch")),
             Tool::Silence => row.child(n("silence")),
         };
-        row.child(ui::button("apply-tool", if whole { "曲全体に掛ける" } else { "掛ける" }, Kind::Primary).on_click(cx.listener(move |s, _, _, cx| s.apply_tool(t, cx))))
+        row.child(ui::button("apply-tool", if whole { "曲全体に適用" } else { "適用" }, Kind::Primary).on_click(cx.listener(move |s, _, _, cx| s.apply_tool(t, cx))))
     }
 
     fn render_ai(&self, o: &Open, cx: &Context<Self>) -> Div {
@@ -1554,7 +1556,7 @@ impl Editor {
                     }))
                 })))
                 .child(div().size(px(28.)).flex_none().when(k > 0, |d| {
-                    d.child(ui::icon_button(("take-drop", k), "trash", "消す").on_click(cx.listener(move |this, _, _, cx| {
+                    d.child(ui::icon_button(("take-drop", k), "trash", "削除").on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
                         this.edit(None, move |d| d.drop_take(i, k), cx);
                     })))
@@ -1804,15 +1806,15 @@ impl Editor {
                     .pr(px(10.))
                     .child(ui::input(&self.note))
                     .children(fact("雰囲気", if s.prompt.is_empty() { r.caption.clone() } else { s.prompt.clone() }))
-                    .children(fact("送った説明", if s.prompt.is_empty() || s.prompt == r.caption { String::new() } else { r.caption.clone() }))
-                    .children(fact("入れない", r.dit_negative_prompt.clone()))
+                    .children(fact("AI への説明", if s.prompt.is_empty() || s.prompt == r.caption { String::new() } else { r.caption.clone() }))
+                    .children(fact("除外するもの", r.dit_negative_prompt.clone()))
                     .children(fact("BPM・キー", [if r.bpm > 0 { r.bpm.to_string() } else { String::new() }, r.keyscale.clone(), if r.timesignature.is_empty() { String::new() } else { format!("{}/4", r.timesignature) }].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("・")))
                     .children(fact("seed", if r.seed >= 0 { r.seed.to_string() } else { String::new() }))
                     .children(fact("作った日", s.created.format("%Y/%m/%d %H:%M").to_string()))
                     .children(fact("作り方", tr(&s.origin).to_string()))
                     .children(fact("点数", score.unwrap_or_default()))
                     .children(fact("モデル", r.synth_model.trim_end_matches(".gguf").to_string()))
-                    .children(fact("かかった", if s.took > 0. { trf("{} 秒", &[&format!("{:.1}", s.took)]).to_string() } else { String::new() })),
+                    .children(fact("生成時間", if s.took > 0. { trf("{} 秒", &[&format!("{:.1}", s.took)]).to_string() } else { String::new() })),
             )));
         div().flex().gap(px(20.)).h(px(220.)).flex_none().px(px(16.)).py(px(10.)).border_t_1().border_color(theme::line()).child(lyrics).child(facts)
     }
@@ -1846,14 +1848,14 @@ impl Editor {
             .when(self.busy, |d| d.child(ui::hint(tr("計算中…"))))
             .child(div().flex_1())
             .child(ui::icon_button("ref", "music", "参考にする音に加える").on_click(cx.listener(move |_, _, _, cx| cx.emit(EditorEvent::Reference(a.clone())))))
-            .child(ui::icon_button("restore", "sliders-horizontal", "作り方を「曲づくり」の欄に写す").on_click(cx.listener(move |_, _, _, cx| cx.emit(EditorEvent::Restore(b.clone())))))
+            .child(ui::icon_button("restore", "sliders-horizontal", "設定を「曲づくり」の欄にコピー").on_click(cx.listener(move |_, _, _, cx| cx.emit(EditorEvent::Restore(b.clone())))))
             .when(original, |d| d.child(ui::button("original", "作ったときに戻す", Kind::Quiet).on_click(cx.listener(|this, _, _, cx| this.restore_original(cx)))))
             .child(ui::button("export", "書き出す", Kind::Outline).on_click(cx.listener(|this, e: &ClickEvent, _, cx| {
                 this.menu = Some(e.position());
                 cx.notify();
             })))
             .child(ui::plain_button(ui::button("save", if clean { "保存済み" } else { "保存" }, if clean { Kind::Outline } else { Kind::Primary }), !clean).on_click(cx.listener(|this, _, _, cx| this.save(cx))))
-            .child(ui::icon_button("rewind", "chevron-first", "頭に戻す (Home)").on_click(cx.listener(|this, _, _, cx| {
+            .child(ui::icon_button("rewind", "chevron-first", "先頭に戻る (Home)").on_click(cx.listener(|this, _, _, cx| {
                 this.hold(cx);
                 this.seek_edge(false, cx);
             })))

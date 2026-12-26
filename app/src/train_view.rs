@@ -51,7 +51,7 @@ const NUMS: &[(&str, NumSpec)] = &[
     ("warmup", spec("ウォームアップ", (0., 1000.), 10.)),
     ("decay", spec("重みの減衰", (0., 0.1), 0.01)),
     ("grad", spec("勾配の上限", (0.1, 5.), 0.1)),
-    ("save", spec("途中保存の間隔", (1., 200.), 1.)),
+    ("save", spec("保存の間隔", (1., 200.), 1.)),
     ("seed", spec("学習の seed", (0., 9999.), 1.)),
     ("cfg", spec("CFG を外す割合", (0., 0.5), 0.05)),
     ("max", spec("1 曲の上限", (30., 600.), 10.).unit("秒")),
@@ -360,7 +360,7 @@ impl TrainView {
     fn render_data(&self, cx: &Context<Self>) -> Div {
         let d = &self.s.data;
         let todo = d.samples.iter().filter(|s| !s.labeled).count();
-        section("1. 教材にする曲")
+        section("1. 学習に使う曲")
             .child(
                 div()
                     .flex()
@@ -370,7 +370,7 @@ impl TrainView {
                     .child(ui::button("favs", "お気に入りの曲を加える", Kind::Outline).on_click(cx.listener(|s, _, _, cx| s.add_favorites(cx))))
                     .child(ui::button("load-set", "読み込む", Kind::Outline).on_click(cx.listener(|s, _, _, cx| s.load_json(cx))))
                     .child(ui::button("save-set", "保存", Kind::Outline).on_click(cx.listener(|s, _, _, cx| s.save_json(cx))))
-                    .child(ui::button("clear-set", "空にする", Kind::Quiet).on_click(cx.listener(|s, _, _, cx| {
+                    .child(ui::button("clear-set", "すべて外す", Kind::Quiet).on_click(cx.listener(|s, _, _, cx| {
                         s.s.data.samples.clear();
                         s.at = None;
                         s.resync = true;
@@ -450,7 +450,7 @@ impl TrainView {
             .child(row("ジャンル").child(t("genre")))
             .child(row("BPM / キー / 拍子").child(t("bpm")).child(t("key")).child(t("time")))
             .child(row("言語").child(t("language")))
-            .child(row("学習に使う文").child(div().w(px(320.)).child(ui::segments("prompt", &[(0, "割合に従う"), (1, "説明"), (2, "ジャンル")], prompt, move |v, _, cx| {
+            .child(row("学習に使う文").child(div().w(px(320.)).child(ui::segments("prompt", &[(0, "割合で選ぶ"), (1, "説明"), (2, "ジャンル")], prompt, move |v, _, cx| {
                 me.update(cx, |this, cx| {
                     if let Some(s) = this.at.and_then(|i| this.s.data.samples.get_mut(i)) {
                         s.prompt_override = [None, Some("caption"), Some("genre")][v].map(Into::into);
@@ -478,9 +478,9 @@ impl TrainView {
                 this.touched(cx);
             }))
         };
-        section("2. 学習のしかた")
+        section("2. 学習の設定")
             .child(row("名前").child(div().w(px(260.)).child(ui::input(&self.inputs["name"]))))
-            .child(row("合言葉").child(div().w(px(260.)).child(ui::input(&self.inputs["tag"]))))
+            .child(row("トリガーワード").child(div().w(px(260.)).child(ui::input(&self.inputs["tag"]))))
             .child(row("元にするモデル").child(div().w(px(160.)).child(self.picks["variant"].clone())))
             .child(row("種類").child(div().w(px(200.)).child(ui::segments("kind", &[(false, "LoRA"), (true, "LoKr")], p.lokr, move |v, _, cx| {
                 me.update(cx, |this, cx| {
@@ -490,22 +490,22 @@ impl TrainView {
                 .ok();
             }))))
             .children(nums(&["epochs", "lr", "rank", "save"]))
-            .child(div().flex().child(ui::chip("more", "くわしい設定", self.more).on_click(cx.listener(|this, _, _, cx| {
+            .child(div().flex().child(ui::chip("more", "詳細設定", self.more).on_click(cx.listener(|this, _, _, cx| {
                 this.more = !this.more;
                 cx.notify();
             }))))
             .when(self.more, |d| {
                 d.children(nums(&["alpha", "dropout", "batch", "accumulation", "warmup", "decay", "grad", "cfg", "max", "seed", "genre", "shift"]))
-                    .child(row("最適化").child(div().w(px(200.)).child(self.picks["optimizer"].clone())))
+                    .child(row("オプティマイザー").child(div().w(px(200.)).child(self.picks["optimizer"].clone())))
                     .child(row("学習率の変え方").child(div().w(px(200.)).child(self.picks["scheduler"].clone())))
-                    .child(row("合言葉の入れ方").child(div().w(px(200.)).child(self.picks["position"].clone())))
+                    .child(row("トリガーワードの入れ方").child(div().w(px(200.)).child(self.picks["position"].clone())))
                     .child(row("途中から続ける").child(div().flex_1().child(ui::input(&self.inputs["resume"]))))
                     .child(on("ckpting", "メモリを節約する", p.checkpointing, |s, v| s.params.checkpointing = v))
-                    .child(on("offload", "使わない部品をメインメモリへ移す", p.offload, |s, v| s.params.offload = v))
-                    .child(on("reuse", "前回変換した教材を使い回す", self.s.reuse, |s, v| s.reuse = v))
+                    .child(on("offload", "使わない部分をメインメモリへ移す", p.offload, |s, v| s.params.offload = v))
+                    .child(on("reuse", "前回変換したデータを使い回す", self.s.reuse, |s, v| s.reuse = v))
                     .when(p.lokr, |d| {
                         d.child(num("factor"))
-                            .child(on("source", "教材を LoKr 用に変換する", p.lokr_source, |s, v| s.params.lokr_source = v))
+                            .child(on("source", "学習データを LoKr 用に変換する", p.lokr_source, |s, v| s.params.lokr_source = v))
                             .child(on("both", "両方の行列を分ける", p.lokr_decompose_both, |s, v| s.params.lokr_decompose_both = v))
                             .child(on("tucker", "Tucker 分解", p.lokr_tucker, |s, v| s.params.lokr_tucker = v))
                             .child(on("scalar", "Scalar を使う", p.lokr_scalar, |s, v| s.params.lokr_scalar = v))
@@ -536,11 +536,11 @@ impl TrainView {
             .flex_col()
             .gap(px(4.))
             .when(!list.is_empty(), |d| {
-                d.pt(px(10.)).child(ui::caption("途中保存"))
+                d.pt(px(10.)).child(ui::caption("チェックポイント"))
             })
             .children(list.into_iter().enumerate().map(|(i, c)| {
                 let text = match train::checkpoint_info(&c) {
-                    Some((e, l)) => trf("{} 回目(誤差 {})", &[&e.to_string(), &format!("{l:.4}")]),
+                    Some((e, l)) => trf("{} 回目(loss {})", &[&e.to_string(), &format!("{l:.4}")]),
                     None => c.file_name().unwrap_or_default().to_string_lossy().to_string().into(),
                 };
                 let on = self.s.params.resume == t_of(&c);
@@ -570,10 +570,10 @@ impl TrainView {
         let weights = train::has_checkpoint(&root, &self.s.params.variant);
         let (r1, r2) = (root.clone(), root.clone());
         section("3. 学習する")
-            .child(row("学習用の一式").child(div().flex_1().min_w_0().truncate().text_size(px(12.5)).child(root.display().to_string())).child(ui::button("root", "変える", Kind::Outline).on_click(cx.listener(|s, _, _, cx| s.choose_root(cx)))))
+            .child(row("学習用ツール").child(div().flex_1().min_w_0().truncate().text_size(px(12.5)).child(root.display().to_string())).child(ui::button("root", "変更", Kind::Outline).on_click(cx.listener(|s, _, _, cx| s.choose_root(cx)))))
             .when(!ready && !st.running, |d| {
-                d.child(ui::hint(tr("一式がまだありません(数 GB)"))).child(div().flex().child(
-                    ui::button("setup", "一式を取得する", Kind::Outline).on_click(cx.listener(move |this, _, _, cx| {
+                d.child(ui::hint(tr("学習用ツールがまだありません(数 GB)"))).child(div().flex().child(
+                    ui::button("setup", "ツールをダウンロード", Kind::Outline).on_click(cx.listener(move |this, _, _, cx| {
                         let r = this.studio.read(cx).trainer.setup(r1.clone());
                         this.say(r, cx);
                     })),
@@ -581,7 +581,7 @@ impl TrainView {
             })
             .when(ready && !weights && !st.running, |d| {
                 d.child(ui::hint(tr("このモデルの学習用データがまだありません(5〜20 GB)"))).child(div().flex().child(
-                    ui::button("weights", "先に取得しておく", Kind::Outline).on_click(cx.listener(move |this, _, _, cx| {
+                    ui::button("weights", "先にダウンロード", Kind::Outline).on_click(cx.listener(move |this, _, _, cx| {
                         let v = this.s.params.variant.clone();
                         let r = this.studio.read(cx).trainer.download(r2.clone(), v);
                         this.say(r, cx);
@@ -601,7 +601,7 @@ impl TrainView {
             })
             .when_some(st.error.clone(), |d, e| d.child(div().text_size(px(12.5)).text_color(theme::danger()).child(e)))
             .when_some(st.done.clone(), |d, n| d.child(div().text_color(theme::accent()).child(trf("できました。左の欄の「LoRA」で「{}」を選べます。", &[&n]))))
-            .when(st.losses.len() > 1, |d| d.child(ui::caption("誤差の変化")).child(loss_chart(st.losses.clone())))
+            .when(st.losses.len() > 1, |d| d.child(ui::caption("損失(loss)の推移")).child(loss_chart(st.losses.clone())))
             .when(!st.running, |d| d.child(self.render_saves(cx)))
             .when(!st.log.is_empty(), |d| d.child(log_box("train-log", st.log.clone())))
     }

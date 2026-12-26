@@ -15,6 +15,7 @@ pub mod request;
 pub mod settings;
 pub mod text;
 pub mod train;
+pub mod update;
 pub mod writer;
 
 use std::process::Command;

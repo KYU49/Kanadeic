@@ -15,6 +15,7 @@ use kanadeic_core::player::Player;
 use kanadeic_core::request::{Request, random_seed};
 use kanadeic_core::settings::Settings;
 use kanadeic_core::train::{Sample, Trainer};
+use kanadeic_core::update::{self, Release};
 use kanadeic_core::writer;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -118,6 +119,8 @@ impl Link {
 }
 
 pub enum Event {
+    /// 更新を終えたので、この exe を起動し直す
+    Restart(PathBuf),
     /// 曲の内容が変わった
     Changed(String),
     /// 曲を直した結果ができた
@@ -180,6 +183,18 @@ pub struct Download {
     pub finished: bool,
 }
 
+/// アプリの更新がどこまで進んだか。
+#[derive(Clone, PartialEq)]
+pub enum Update {
+    None,
+    /// 見つけて、許しを待っている
+    Found(Release),
+    /// 取得した量
+    Fetching(Release, u64),
+    /// 入れ替えられる。作業と再生が終わるのを待つ
+    Ready(Release),
+}
+
 pub struct Toast {
     pub text: SharedString,
     pub bad: bool,
@@ -202,6 +217,8 @@ pub struct Studio {
     pub progress: Progress,
     pub deck: Option<String>,
     pub toast: Option<Toast>,
+    pub update: Update,
+    up_cancel: Arc<AtomicBool>,
     pub downloads: Arc<Mutex<Vec<Download>>>,
     dl_cancel: Arc<AtomicBool>,
     dl_seen: (usize, u64),
@@ -255,6 +272,8 @@ impl Studio {
             progress: Progress::default(),
             deck: None,
             toast: None,
+            update: Update::None,
+            up_cancel: Default::default(),
             downloads: Default::default(),
             dl_cancel: Default::default(),
             dl_seen: (0, 0),
@@ -270,6 +289,7 @@ impl Studio {
             closing: false,
         };
         me.open_api();
+        me.start_update();
         me
     }
 
@@ -285,6 +305,97 @@ impl Studio {
                 Ok(a) => self.api = Some(a),
                 Err(e) => self.say_error(format!("{e:#}")),
             }
+        }
+    }
+
+    /// 起動したときに、前の更新を片付け、1 日 1 回まで新しいバージョンを調べる。
+    fn start_update(&mut self) {
+        let Some(app) = update::app_dir() else { return };
+        let back = self.back.clone();
+        std::thread::spawn(move || {
+            if update::clean(&app) {
+                let _ = back.send(Msg::Ask(Box::new(|s, _| s.say(trf("バージョン {} に更新しました", &[update::VERSION])))));
+            }
+        });
+        if self.settings.update_check && self.settings.update_seen != today() {
+            self.check_update(false);
+        }
+    }
+
+    /// 新しいバージョンを調べる。by_hand なら、無いときと失敗も知らせる。
+    pub fn check_update(&mut self, by_hand: bool) {
+        let Some(app) = update::app_dir() else {
+            return self.say_error(tr("自分でビルドしたアプリは、ここからは更新できません"));
+        };
+        let back = self.back.clone();
+        std::thread::spawn(move || {
+            let r = update::check(&app);
+            let _ = back.send(Msg::Ask(Box::new(move |s, _| {
+                if r.is_ok() {
+                    s.settings.update_seen = today();
+                    s.save_settings();
+                }
+                match r {
+                    Ok(Some(r)) if matches!(s.update, Update::None | Update::Found(_)) => s.update = Update::Found(r),
+                    Ok(None) if by_hand => s.say(tr("最新バージョンです")),
+                    Err(e) if by_hand => s.say_error(format!("{e:#}")),
+                    _ => {}
+                }
+            })));
+        });
+    }
+
+    /// 許しを得たので、新しいバージョンを取得する。
+    pub fn fetch_update(&mut self) {
+        let (Update::Found(r), Some(app)) = (self.update.clone(), update::app_dir()) else { return };
+        self.update = Update::Fetching(r.clone(), 0);
+        self.up_cancel = Default::default();
+        let (back, cancel) = (self.back.clone(), self.up_cancel.clone());
+        std::thread::spawn(move || {
+            let mut last = Instant::now();
+            let got = update::fetch(&r, &app, &cancel, |n, _| {
+                if last.elapsed() > Duration::from_millis(200) {
+                    last = Instant::now();
+                    let _ = back.send(Msg::Ask(Box::new(move |s, _| {
+                        if let Update::Fetching(_, got) = &mut s.update {
+                            *got = n;
+                        }
+                    })));
+                }
+            });
+            let _ = back.send(Msg::Ask(Box::new(move |s, _| {
+                s.update = match got {
+                    Ok(()) => Update::Ready(r),
+                    Err(e) => {
+                        if !cancel.load(Ordering::Relaxed) {
+                            s.say_error(format!("{e:#}"));
+                        }
+                        Update::Found(r)
+                    }
+                }
+            })));
+        });
+    }
+
+    /// 知らせを閉じる。取得していれば止める。
+    pub fn drop_update(&mut self) {
+        match self.update {
+            Update::Fetching(..) => self.up_cancel.store(true, Ordering::Relaxed),
+            _ => self.update = Update::None,
+        }
+    }
+
+    /// 何もしていなければ、新しいバージョンと入れ替えて起動し直す。
+    fn install_update(&mut self, cx: &mut Context<Self>) {
+        if !matches!(self.update, Update::Ready(_)) || !self.jobs.is_empty() || !self.preps.is_empty() || self.player.playing() || self.trainer.status().running {
+            return;
+        }
+        self.update = Update::None;
+        let Some(app) = update::app_dir() else { return };
+        self.engine.stop();
+        match update::install(&app) {
+            Ok(()) => cx.emit(Event::Restart(app.join(update::EXE))),
+            Err(e) => self.say_error(format!("{e:#}")),
         }
     }
 
@@ -491,6 +602,7 @@ impl Studio {
                 self.step_song(1, cx);
             }
         }
+        self.install_update(cx);
         if self.save_at.is_some_and(|t| t < Instant::now()) {
             self.flush();
         }
@@ -741,9 +853,14 @@ impl Studio {
         self.api = None;
         self.cancel.store(true, Ordering::Relaxed);
         self.dl_cancel.store(true, Ordering::Relaxed);
+        self.up_cancel.store(true, Ordering::Relaxed);
         self.trainer.stop();
         self.engine.stop();
     }
+}
+
+fn today() -> String {
+    chrono::Local::now().format("%Y-%m-%d").to_string()
 }
 
 fn worker(engine: Engine, rx: Receiver<(Work, EngineConfig, Library)>, tx: Sender<Msg>, cancel: Arc<AtomicBool>) {

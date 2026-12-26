@@ -51,6 +51,10 @@ pub struct Settings {
     /// 外のプログラムや AI からの依頼を受け付けるか(この PC の中だけ)
     pub api: bool,
     pub api_port: u16,
+    /// 起動したとき、新しいバージョンが出ていないか調べる(1 日 1 回まで)
+    pub update_check: bool,
+    /// 最後に調べた日
+    pub update_seen: String,
 }
 
 impl Default for Settings {
@@ -88,6 +92,8 @@ impl Default for Settings {
             trainer_dir: config_dir().join("ACE-Step-1.5"),
             api: false,
             api_port: 17860,
+            update_check: true,
+            update_seen: String::new(),
         }
     }
 }
