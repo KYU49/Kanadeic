@@ -31,7 +31,7 @@ impl Transport {
     pub fn new(studio: Entity<Studio>, home: FocusHandle, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let (v, speed) = (studio.read(cx).settings.volume, studio.read(cx).settings.speed);
         let volume = cx.new(|_| SliderState::new().min(0.).max(1.).step(0.01).default_value(v));
-        let speed = cx.new(|cx| Num::new(spec("", SPEED, 0.05).times(), speed, window, cx));
+        let speed = cx.new(|cx| Num::new(spec("", SPEED, 0.1).times(), speed, window, cx));
         let _subs = vec![
             cx.subscribe(&speed, |this: &mut Self, _, e: &Changed<f32>, cx| {
                 this.studio.update(cx, |s, cx| {

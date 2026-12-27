@@ -313,9 +313,9 @@ impl EventEmitter<Changed<f32>> for Num {}
 pub struct Entered;
 impl EventEmitter<Entered> for Num {}
 
-/// 倍率を短く書く。1.00 は 1、0.50 は 0.5。
+/// 倍率を短く書く。1.0 は 1。
 pub fn times(v: f32) -> String {
-    format!("{v:.2}").trim_end_matches('0').trim_end_matches('.').to_string()
+    format!("{v:.1}").trim_end_matches(".0").to_string()
 }
 
 #[derive(Clone, Copy)]
@@ -376,7 +376,7 @@ impl Num {
                 // 打っている途中でも値は受け取る(欄の見た目は、離れたときに整える)
                 InputEvent::Change => {
                     let t = input.read(cx).value().to_string();
-                    if let Ok(v) = t.trim().parse::<f32>()
+                    if let Ok(v) = t.trim().parse::<f32>().map(|v| this.snap(v))
                         && t != this.text()
                         && v != this.value
                         && (this.min..=this.max).contains(&v)
@@ -406,6 +406,11 @@ impl Num {
         format!("{:.d$}", self.value)
     }
 
+    /// 倍率は 0.1 単位にそろえる。
+    fn snap(&self, v: f32) -> f32 {
+        if self.times { (v * 10.).round() / 10. } else { v }
+    }
+
     fn show(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let t = self.text();
         self.input.update(cx, |i, cx| {
@@ -418,7 +423,7 @@ impl Num {
     fn commit(&mut self, v: f32, from_slider: bool, window: &mut Window, cx: &mut Context<Self>) {
         // 数字で入れた値は、つまみの範囲を超えてもよい上限だけ抑える
         let v = v.max(self.min).min(self.max);
-        let v = if self.times { (v * 100.).round() / 100. } else { v };
+        let v = self.snap(v);
         let changed = v != self.value;
         self.value = v;
         if !from_slider {

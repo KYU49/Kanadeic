@@ -231,7 +231,7 @@ impl Player {
     }
 
     pub fn set_speed(&self, v: f32) {
-        self.with(|s| s.speed = v.clamp(SPEED.0, SPEED.1) as f64);
+        self.with(|s| s.speed = (v.clamp(SPEED.0, SPEED.1) as f64 * 10.0).round() / 10.0);
     }
 
     pub fn set_volume(&self, v: f32) {
