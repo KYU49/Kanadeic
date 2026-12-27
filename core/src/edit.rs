@@ -803,11 +803,43 @@ fn shelf(d: &mut [Frame], hz: f32, db: f32, high: bool) {
     }
 }
 
+/// 速さを変えるとき、波形を重ねてつなぐ間隔(サンプル)。
+pub(crate) const HOP: usize = 1024;
+
+/// want からの音に一番似た続きを、ideal の近くから探す。
+pub(crate) fn follow(src: &[Frame], want: isize, ideal: isize) -> isize {
+    const SEEK: isize = 512;
+    let get = |i: isize| if i >= 0 && (i as usize) < src.len() { src[i as usize] } else { [0.0; 2] };
+    let score = |c: isize| {
+        let (mut xy, mut yy) = (0.0f32, 1e-9f32);
+        for i in (0..HOP as isize).step_by(8) {
+            let (a, b) = (get(want + i), get(c + i));
+            let (a, b) = (a[0] + a[1], b[0] + b[1]);
+            xy += a * b;
+            yy += b * b;
+        }
+        xy / yy.sqrt()
+    };
+    let (mut top, mut best) = (f32::MIN, ideal);
+    for o in (-SEEK..=SEEK).step_by(8) {
+        let s = score(ideal + o);
+        if s > top {
+            (top, best) = (s, ideal + o);
+        }
+    }
+    let mid = best;
+    for o in -7..=7 {
+        let s = score(mid + o);
+        if s > top {
+            (top, best) = (s, mid + o);
+        }
+    }
+    best
+}
+
 /// 高さを変えずに速さだけ変える(波形の似た場所を重ねる方式)。
 fn wsola(src: &[Frame], speed: f64) -> Vec<Frame> {
-    const WIN: usize = 2048;
-    const HOP: usize = WIN / 2;
-    const SEEK: isize = 512;
+    const WIN: usize = HOP * 2;
     if (speed - 1.0).abs() < 1e-6 || src.len() < WIN * 2 {
         return src.to_vec();
     }
@@ -819,35 +851,7 @@ fn wsola(src: &[Frame], speed: f64) -> Vec<Frame> {
     let mut k = 0;
     while k * HOP < n {
         let ideal = (k as f64 * HOP as f64 * speed) as isize;
-        let mut best = ideal;
-        if k > 0 {
-            // 前の窓の自然な続きに一番似た位置を探す
-            let want = prev + HOP as isize;
-            let score = |c: isize| {
-                let (mut xy, mut yy) = (0.0f32, 1e-9f32);
-                for i in (0..HOP as isize).step_by(8) {
-                    let (a, b) = (get(want + i), get(c + i));
-                    let (a, b) = (a[0] + a[1], b[0] + b[1]);
-                    xy += a * b;
-                    yy += b * b;
-                }
-                xy / yy.sqrt()
-            };
-            let mut top = f32::MIN;
-            for o in (-SEEK..=SEEK).step_by(8) {
-                let s = score(ideal + o);
-                if s > top {
-                    (top, best) = (s, ideal + o);
-                }
-            }
-            let mid = best;
-            for o in -7..=7 {
-                let s = score(mid + o);
-                if s > top {
-                    (top, best) = (s, mid + o);
-                }
-            }
-        }
+        let best = if k > 0 { follow(src, prev + HOP as isize, ideal) } else { ideal };
         for i in 0..WIN {
             let f = get(best + i as isize);
             // 先頭は重なる相手が無いので窓をかけない

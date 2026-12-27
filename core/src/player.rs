@@ -1,12 +1,15 @@
 //! 再生。音の出力は専用スレッドが持ち、画面からは共有の状態を通して操作する。
 
+use crate::edit::{HOP, follow};
 use crate::pcm::{Pcm, RATE};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-#[derive(Default)]
+/// 選べる速さ(倍)。
+pub const SPEED: (f32, f32) = (0.1, 8.0);
+
 struct State {
     pcm: Pcm,
     pos: f64,
@@ -16,6 +19,10 @@ struct State {
     /// ここで止まる(選択範囲だけの再生)
     stop_at: Option<usize>,
     volume: f32,
+    /// 再生の速さ(倍)。音の高さは変えない
+    speed: f64,
+    /// 速さを変えて鳴らしている間の、つなぎ目
+    splice: Option<Splice>,
     /// 再生・停止のプチ音を防ぐための今の音量
     env: f32,
     finished: bool,
@@ -27,8 +34,72 @@ struct State {
     tail: Option<f64>,
 }
 
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            pcm: Pcm::default(),
+            pos: 0.0,
+            playing: false,
+            repeat: None,
+            stop_at: None,
+            volume: 0.0,
+            speed: 1.0,
+            splice: None,
+            env: 0.0,
+            finished: false,
+            back: false,
+            from: 0.0,
+            tail: None,
+        }
+    }
+}
+
+/// 鳴り終わる音から次の音へ、少しずつ移る途中。
+struct Splice {
+    out: f64,
+    into: f64,
+    done: usize,
+}
+
 impl State {
+    /// 今鳴らす音。
+    fn voice(&self) -> [f32; 2] {
+        let Some(p) = &self.splice else { return sample(&self.pcm, self.tail.unwrap_or(self.pos)) };
+        let w = 0.5 - 0.5 * (std::f32::consts::PI * p.done as f32 / HOP as f32).cos();
+        let (a, b) = (sample(&self.pcm, p.out), sample(&self.pcm, p.into));
+        std::array::from_fn(|i| a[i] + (b[i] - a[i]) * w)
+    }
+
+    /// 今の位置の近くから、out の音に自然につながる所を選ぶ。
+    fn join(&mut self, out: f64, step: f64) {
+        let into = if self.speed == 1.0 {
+            self.pos
+        } else {
+            // 遅いほど同じ所を何度も通るので、窓の真ん中が今の位置に来るよう手前から始める
+            let ideal = self.pos + HOP as f64 * step * (self.speed - 1.0).min(0.0);
+            follow(&self.pcm, out as isize, ideal as isize).max(0) as f64 + out.fract()
+        };
+        self.splice = Some(Splice { out, into, done: 0 });
+    }
+
+    /// つなぎ目を 1 サンプル進める。
+    fn advance(&mut self, step: f64) {
+        let Some(p) = &mut self.splice else { return };
+        (p.out, p.into, p.done) = (p.out + step, p.into + step, p.done + 1);
+        if p.done < HOP {
+            return;
+        }
+        let out = p.into;
+        if self.speed == 1.0 && (out - self.pos).abs() < 1e-3 {
+            // ふつうの速さに戻り終えた
+            self.splice = None;
+        } else {
+            self.join(out, step);
+        }
+    }
+
     fn start(&mut self) {
+        self.splice = None;
         self.playing = !self.pcm.is_empty();
         self.from = self.pos;
         self.tail = None;
@@ -102,6 +173,7 @@ impl Player {
                 s.repeat = None;
                 s.stop_at = None;
                 s.env = 0.0;
+                s.splice = None;
             }
             s.tail = None;
             s.finished = false;
@@ -150,11 +222,16 @@ impl Player {
             (s.from, s.tail) = (s.pos, None);
             s.stop_at = None;
             s.env = 0.0;
+            s.splice = None;
         });
     }
 
     pub fn set_repeat(&self, r: Option<(usize, usize)>) {
         self.with(|s| s.repeat = r.filter(|(a, b)| b > a));
+    }
+
+    pub fn set_speed(&self, v: f32) {
+        self.with(|s| s.speed = v.clamp(SPEED.0, SPEED.1) as f64);
     }
 
     pub fn set_volume(&self, v: f32) {
@@ -217,7 +294,10 @@ fn fill(s: &mut State, out: &mut [f32], ch: usize, step: f64) {
             f.fill(0.0);
             continue;
         }
-        let v = sample(&s.pcm, s.tail.unwrap_or(s.pos));
+        if s.playing && s.speed != 1.0 && s.splice.is_none() {
+            s.join(s.pos, step);
+        }
+        let v = s.voice();
         let v = [v[0] * s.env, v[1] * s.env];
         match f {
             [m] => *m = (v[0] + v[1]) * 0.5,
@@ -226,7 +306,8 @@ fn fill(s: &mut State, out: &mut [f32], ch: usize, step: f64) {
         if !s.playing {
             continue;
         }
-        s.pos += step;
+        s.pos += step * s.speed;
+        s.advance(step);
         if let Some(end) = s.stop_at {
             if s.pos >= end as f64 {
                 s.stop_at = None;
@@ -281,6 +362,51 @@ mod tests {
         let mut s = State { pos: 900.0, ..state() };
         fill(&mut s, &mut out, 2, 1.0);
         assert!(!s.playing && s.finished);
+    }
+
+    #[test]
+    fn 速さを変えても高さは変わらない() {
+        let tone: Vec<[f32; 2]> = (0..480_000).map(|i| [(std::f32::consts::TAU * 440.0 * i as f32 / 48000.0).sin() * 0.5; 2]).collect();
+        // 機器の周波数が違っても同じ
+        for step in [1.0, 48000.0 / 44100.0] {
+            for speed in [0.1, 0.5, 0.85, 1.5, 4.0, 8.0] {
+                let mut s = State { pcm: tone.clone().into(), pos: 24_000.0, volume: 1.0, env: 1.0, playing: true, ..Default::default() };
+                s.speed = speed;
+                let mut out = vec![0.0; 40_000];
+                fill(&mut s, &mut out, 1, step);
+                assert!((s.pos - 24_000.0 - 40_000.0 * step * speed).abs() < 1.0, "{speed}: {}", s.pos);
+                let ups = out.windows(2).filter(|w| w[0] < 0.0 && w[1] >= 0.0).count() as f64;
+                let hz = ups * 48000.0 / step / 40_000.0;
+                assert!((hz - 440.0).abs() < 4.0, "{speed}: {hz} Hz");
+                // つなぎ目で音が跳ねたり、やせたりしない
+                assert!(out.windows(2).all(|w| (w[1] - w[0]).abs() < 0.035), "{speed}: 跳ねた");
+                assert!(out.chunks(400).all(|c| c.iter().fold(0f32, |m, v| m.max(v.abs())) > 0.45), "{speed}: やせた");
+                // ふつうの速さに戻すと、元の音そのものに戻る
+                s.speed = 1.0;
+                fill(&mut s, &mut out, 1, step);
+                assert!(s.splice.is_none());
+                let want = sample(&s.pcm, s.pos)[0];
+                fill(&mut s, &mut out[..1], 1, step);
+                assert!((out[0] - want).abs() < 1e-3);
+            }
+        }
+    }
+
+    #[test]
+    fn 速さを変えても範囲と終わりで止まる() {
+        let mut out = vec![0.0; 40_000];
+        for speed in [0.1, 0.3, 3.0, 8.0] {
+            let new = || State { pcm: vec![[0.5, 0.5]; 30_000].into(), playing: true, volume: 1.0, speed, ..Default::default() };
+            let mut s = State { stop_at: Some(1_000), ..new() };
+            fill(&mut s, &mut out, 1, 1.0);
+            assert!(!s.playing && !s.finished && (s.pos - 1_000.0).abs() <= speed);
+            let mut s = State { repeat: Some((100, 400)), pos: 300.0, ..new() };
+            fill(&mut s, &mut out, 1, 1.0);
+            assert!(s.playing && s.pos >= 100.0 && s.pos < 400.0);
+            let mut s = State { pos: 28_000.0, ..new() };
+            fill(&mut s, &mut out, 1, 1.0);
+            assert!(!s.playing && s.finished);
+        }
     }
 
     #[test]

@@ -18,6 +18,8 @@ pub struct Settings {
     pub keep_loaded: bool,
     pub vae_chunk: u32,
     pub volume: f32,
+    /// 再生の速さ(倍)
+    pub speed: f32,
     /// 画面の言語 ja / en / zh / ko
     pub language: String,
     pub dark: bool,
@@ -72,6 +74,7 @@ impl Default for Settings {
             keep_loaded: false,
             vae_chunk: 0,
             volume: 0.5,
+            speed: 1.0,
             language: "ja".into(),
             dark: false,
             play_next: false,

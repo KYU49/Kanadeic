@@ -1,25 +1,45 @@
 //! 本体の下の再生バー。
 
 use crate::studio::{Event, Studio};
+use crate::lang::tr;
+use crate::ui::{Changed, Entered, Num, spec};
 use crate::{theme, ui};
 use gpui::{prelude::*, *};
 use gpui_component::slider::{Slider, SliderEvent, SliderState, SliderValue};
+use kanadeic_core::player::SPEED;
 use std::cell::Cell;
 use std::rc::Rc;
 
 pub struct Transport {
     studio: Entity<Studio>,
     volume: Entity<SliderState>,
+    speed: Entity<Num>,
+    /// 速さの小窓を開いているか
+    tuning: bool,
+    /// 速さのボタンの場所
+    dial: Rc<Cell<Bounds<Pixels>>>,
+    /// 小窓が開いている間のキー操作
+    keys: FocusHandle,
+    /// 小窓を閉じたら、キー操作をここへ戻す
+    home: FocusHandle,
     track: Rc<Cell<Bounds<Pixels>>>,
     seeking: bool,
     _subs: Vec<Subscription>,
 }
 
 impl Transport {
-    pub fn new(studio: Entity<Studio>, cx: &mut Context<Self>) -> Self {
-        let v = studio.read(cx).settings.volume;
+    pub fn new(studio: Entity<Studio>, home: FocusHandle, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let (v, speed) = (studio.read(cx).settings.volume, studio.read(cx).settings.speed);
         let volume = cx.new(|_| SliderState::new().min(0.).max(1.).step(0.01).default_value(v));
+        let speed = cx.new(|cx| Num::new(spec("", SPEED, 0.05).times(), speed, window, cx));
         let _subs = vec![
+            cx.subscribe(&speed, |this: &mut Self, _, e: &Changed<f32>, cx| {
+                this.studio.update(cx, |s, cx| {
+                    s.set_speed(e.0);
+                    cx.notify();
+                });
+            }),
+            cx.subscribe_in(&speed, window, |this: &mut Self, _, _: &Entered, window, cx| this.tuned(window, cx)),
             cx.observe(&studio, |_, _, cx| cx.notify()),
             cx.subscribe(&volume, |this: &mut Self, _, e: &SliderEvent, cx| {
                 if let SliderEvent::Change(SliderValue::Single(v)) = e {
@@ -27,7 +47,61 @@ impl Transport {
                 }
             }),
         ];
-        Self { studio, volume, track: Default::default(), seeking: false, _subs }
+        Self { studio, volume, speed, tuning: false, dial: Default::default(), keys: cx.focus_handle(), home, track: Default::default(), seeking: false, _subs }
+    }
+
+    /// 速さの小窓を閉じる。
+    fn tuned(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.tuning = false;
+        self.home.focus(window, cx);
+        cx.notify();
+    }
+
+    fn render_speed(&self, cx: &Context<Self>) -> Div {
+        let speed = self.studio.read(cx).settings.speed;
+        let dial = self.dial.clone();
+        let popup = self.tuning.then(|| {
+            ui::above(
+                self.dial.get(),
+                ui::popup()
+                    .w(px(200.))
+                    .px(px(14.))
+                    .py(px(10.))
+                    .track_focus(&self.keys)
+                    .on_mouse_down_out(cx.listener(|this, e: &MouseDownEvent, window, cx| {
+                        // ボタンを押したときは、ボタンの方で閉じる
+                        if !this.dial.get().contains(&e.position) {
+                            this.tuned(window, cx);
+                        }
+                    }))
+                    .capture_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
+                        if e.keystroke.key == "escape" {
+                            cx.stop_propagation();
+                            this.tuned(window, cx);
+                        }
+                    }))
+                    .child(self.speed.clone()),
+            )
+        });
+        div()
+            .relative()
+            .flex_none()
+            .child(canvas(move |b, _, _| dial.set(b), |_, _, _, _| ()).absolute().size_full())
+            .child(
+                ui::chip("speed", &format!("{}x", ui::times(speed)), speed != 1.)
+                    .min_w(px(52.))
+                    .justify_center()
+                    .when(!self.tuning, |d| d.tooltip(ui::balloon(tr("再生速度"))))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        if this.tuning {
+                            return this.tuned(window, cx);
+                        }
+                        this.tuning = true;
+                        this.keys.focus(window, cx);
+                        cx.notify();
+                    })),
+            )
+            .children(popup)
     }
 
     fn seek(&self, x: Pixels, cx: &mut Context<Self>) {
@@ -120,6 +194,7 @@ impl Render for Transport {
                             .child(div().w(px(50.)).text_size(px(12.5)).text_color(theme::muted()).child(ui::clock1(len))),
                     ),
             )
+            .child(self.render_speed(cx))
             .child(
                 ui::tinted_button("play-next", "list-music", if next { theme::accent() } else { theme::muted() }, "終わったら次の曲を流す")
                     .when(next, |d| d.bg(theme::picked()))

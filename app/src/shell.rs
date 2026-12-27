@@ -46,7 +46,8 @@ impl Shell {
         let fixer = cx.new(|cx| Maker::new(studio.clone(), Side::Fix, window, cx));
         let list = cx.new(|cx| SongList::new(studio.clone(), window, cx));
         let editor = cx.new(|cx| Editor::new(studio.clone(), window, cx));
-        let transport = cx.new(|cx| Transport::new(studio.clone(), cx));
+        let focus = cx.focus_handle();
+        let transport = cx.new(|cx| Transport::new(studio.clone(), focus.clone(), window, cx));
         let settings = cx.new(|cx| SettingsView::new(studio.clone(), window, cx));
         let train = cx.new(|cx| TrainView::new(studio.clone(), window, cx));
         let _subs = vec![
@@ -88,7 +89,6 @@ impl Shell {
         let page = if studio.read(cx).models().has(kanadeic_core::gpu::Role::Turbo) { studio.read(cx).kept("page") } else { Page::Settings };
         let s = studio.read(cx);
         s.player.set_back(page == Page::Edit && s.settings.play_back);
-        let focus = cx.focus_handle();
         focus.focus(window, cx);
         let me = cx.entity().downgrade();
         window.on_window_should_close(cx, move |_, cx| {

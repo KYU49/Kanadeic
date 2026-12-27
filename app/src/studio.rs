@@ -244,6 +244,7 @@ impl Studio {
         let (e, b, c) = (engine.clone(), back.clone(), cancel.clone());
         std::thread::Builder::new().name("worker".into()).spawn(move || worker(e, work, b, c)).expect("作業用スレッドを作れません");
         let player = Player::new(settings.volume);
+        player.set_speed(settings.speed);
         let songs = Library::new(&settings.library_dir).list();
         let local = models::scan(&settings.models_dir);
         cx.spawn(async move |this, cx| {
@@ -790,6 +791,12 @@ impl Studio {
         if let Some(id) = to.and_then(|t| self.songs.get(t)).map(|s| s.id.clone()) {
             self.play_song(&id, cx);
         }
+    }
+
+    pub fn set_speed(&mut self, v: f32) {
+        self.settings.speed = v;
+        self.player.set_speed(v);
+        self.save_settings();
     }
 
     pub fn set_volume(&mut self, v: f32) {

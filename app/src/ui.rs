@@ -9,7 +9,7 @@ use gpui_component::{
     input::{Input, InputEvent, InputState},
     searchable_list::{SearchableListItem, SearchableVec},
     select::{Select, SelectEvent, SelectState},
-    slider::{Slider, SliderEvent, SliderState, SliderValue},
+    slider::{Slider, SliderEvent, SliderState, SliderValue, ValueMapping},
     switch::Switch,
     tooltip::Tooltip,
 };
@@ -258,6 +258,12 @@ pub fn menu_at(at: Point<Pixels>, menu: impl IntoElement) -> AnyElement {
     deferred(anchored().position(at + point(px(-10.), px(10.))).snap_to_window_with_margin(px(8.)).child(menu)).with_priority(2).into_any_element()
 }
 
+/// 部品のすぐ上に開く小窓。
+pub fn above(target: Bounds<Pixels>, popup: impl IntoElement) -> AnyElement {
+    let at = anchored().anchor(Anchor::BottomCenter).attach(target, Anchor::TopCenter).offset(point(px(0.), px(-6.)));
+    deferred(at.snap_to_window_with_margin(px(8.)).child(popup)).with_priority(2).into_any_element()
+}
+
 /// 作業中に回る印。
 pub fn spinner(since: std::time::Instant) -> Svg {
     icon("loader-circle", theme::accent()).with_transformation(Transformation::rotate(percentage(since.elapsed().as_secs_f32() % 1.2 / 1.2)))
@@ -293,6 +299,7 @@ pub struct Num {
     min: f32,
     max: f32,
     step: f32,
+    times: bool,
     pub value: f32,
     slider: Entity<SliderState>,
     input: Entity<InputState>,
@@ -302,6 +309,15 @@ pub struct Num {
 pub struct Changed<T>(pub T);
 impl EventEmitter<Changed<f32>> for Num {}
 
+/// 入力欄で Enter を押した。
+pub struct Entered;
+impl EventEmitter<Entered> for Num {}
+
+/// 倍率を短く書く。1.00 は 1、0.50 は 0.5。
+pub fn times(v: f32) -> String {
+    format!("{v:.2}").trim_end_matches('0').trim_end_matches('.').to_string()
+}
+
 #[derive(Clone, Copy)]
 pub struct NumSpec {
     pub label: &'static str,
@@ -309,10 +325,12 @@ pub struct NumSpec {
     pub zero: &'static str,
     pub range: (f32, f32),
     pub step: f32,
+    /// 倍率。つまみは比で動き、入力欄の下に並ぶ
+    pub times: bool,
 }
 
 pub const fn spec(label: &'static str, range: (f32, f32), step: f32) -> NumSpec {
-    NumSpec { label, unit: "", zero: "", range, step }
+    NumSpec { label, unit: "", zero: "", range, step, times: false }
 }
 
 impl NumSpec {
@@ -324,11 +342,18 @@ impl NumSpec {
         self.zero = z;
         self
     }
+    pub const fn times(mut self) -> Self {
+        self.times = true;
+        self
+    }
 }
 
 impl Num {
     pub fn new(s: NumSpec, value: f32, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let slider = cx.new(|_| SliderState::new().min(s.range.0).max(s.range.1).step(s.step).default_value(value));
+        let slider = cx.new(|_| {
+            let mapping = if s.times { ValueMapping::Logarithmic } else { ValueMapping::Linear };
+            SliderState::new().min(s.range.0).max(s.range.1).step(s.step).mapping(mapping).default_value(value)
+        });
         let input = cx.new(|cx| InputState::new(window, cx));
         let subs = [
             cx.subscribe_in(&slider, window, |this, _, e: &SliderEvent, window, cx| {
@@ -343,6 +368,9 @@ impl Num {
                         Ok(v) => this.commit(v, false, window, cx),
                         Err(_) if t.trim().is_empty() => this.commit(this.min, false, window, cx),
                         Err(_) => this.show(window, cx),
+                    }
+                    if matches!(e, InputEvent::PressEnter { .. }) {
+                        cx.emit(Entered);
                     }
                 }
                 // 打っている途中でも値は受け取る(欄の見た目は、離れたときに整える)
@@ -362,7 +390,7 @@ impl Num {
             }),
         ];
         let mut me =
-            Self { label: s.label, unit: s.unit, zero: s.zero, min: s.range.0, max: s.range.1, step: s.step, value, slider, input, _subs: subs };
+            Self { label: s.label, unit: s.unit, zero: s.zero, min: s.range.0, max: s.range.1, step: s.step, times: s.times, value, slider, input, _subs: subs };
         me.show(window, cx);
         me
     }
@@ -370,6 +398,9 @@ impl Num {
     fn text(&self) -> String {
         if !self.zero.is_empty() && self.value <= self.min {
             return tr(self.zero).to_string();
+        }
+        if self.times {
+            return times(self.value);
         }
         let d = if self.step >= 1.0 { 0 } else if self.step >= 0.1 { 1 } else if self.step >= 0.01 { 2 } else { 3 };
         format!("{:.d$}", self.value)
@@ -387,6 +418,7 @@ impl Num {
     fn commit(&mut self, v: f32, from_slider: bool, window: &mut Window, cx: &mut Context<Self>) {
         // 数字で入れた値は、つまみの範囲を超えてもよい上限だけ抑える
         let v = v.max(self.min).min(self.max);
+        let v = if self.times { (v * 100.).round() / 100. } else { v };
         let changed = v != self.value;
         self.value = v;
         if !from_slider {
@@ -411,6 +443,16 @@ impl Num {
 
 impl Render for Num {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        if self.times {
+            let input = div().w(px(60.)).child(Input::new(&self.input).xsmall());
+            return div()
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .w_full()
+                .child(div().flex().items_center().justify_center().gap(px(4.)).text_size(px(12.5)).child(input).child("x"))
+                .child(Slider::new(&self.slider));
+        }
         div()
             .flex()
             .items_center()
