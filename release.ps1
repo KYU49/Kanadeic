@@ -3,6 +3,7 @@
 #     Kanadeic-<バージョン>.zip               CUDA の DLL 入り。これだけで動く
 #     Kanadeic-<バージョン>-needs-cuda13.zip  DLL なし。CUDA Toolkit 13 が入っているパソコン向け
 # アプリの自動更新(core/src/update.rs)は、この名前で選ぶ。バージョン番号は Cargo.toml、リリースのタグは v<バージョン> にする。
+# GitHub に公開したら、clean.ps1 で手元の zip を片付ける。
 $ErrorActionPreference = "Stop"
 Set-Location $PSScriptRoot
 
